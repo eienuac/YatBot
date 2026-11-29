@@ -1,9 +1,9 @@
 """Telegram komutlarının mantığı. Her fonksiyon (store, data, args) alır ve cevap metni döner."""
 import re
 
+import analysis
 from data import INTERVALS, CycleCache, display, fmt, unit
-from engine import CHANGE_WINDOWS, RSI_PERIOD, describe
-from indicators import last_cross, ma_state, macd, pct_change, rsi, sma
+from engine import CHANGE_WINDOWS, describe
 from storage import Alert, Store
 
 
@@ -20,10 +20,13 @@ HELP = """📋 Komutlar
 /degisim THYAO 3 24h — 24 saatte %3 yükselirse
 /rsi BTC < 30 4h — RSI(14) eşiği (mum: 5m, 15m, 1h, 4h, 1d)
 /kesisim BTC 50 200 1d — hareketli ortalama kesişimi
+/kosul BTC rsi<30 fiyat>ma200 — birden fazla koşul (hepsi sağlanınca)
+/kosul THYAO rsi<35@4h macd>0 hacim>1.5
+/gostergeler — /kosul'da kullanılabilecek göstergeler
 /liste — alarmlar   /sil 3 — alarm sil   /sil hepsi
 
 🔍 Analiz
-/check THYAO — RSI, ortalamalar, kesişim, MACD tek mesajda
+/check THYAO — grafik + tüm göstergelerin özeti
 
 📊 Takip ve özet
 /fiyat BTC — anlık fiyat
@@ -201,93 +204,40 @@ def parse_time(s: str) -> tuple[int, int]:
     return int(m[1]), int(m[2])
 
 
+# ---------------- /kosul ----------------
+def cmd_kosul(store, data, args):
+    _need(args, 2, "/kosul BTC rsi<30 fiyat>ma200")
+    market, symbol = _resolve(data, args[0])
+    try:
+        conds = analysis.parse_conditions(args[1:])
+    except analysis.ConditionError as e:
+        raise UserError(f"{e}\n/gostergeler ile listeye bak.")
+    a = Alert(None, "combo", market, symbol, {"conds": conds})
+    # kurmadan önce koşulların şu anki durumunu göster
+    results = analysis.eval_conditions(CycleCache(data), market, symbol, conds)
+    missing = [analysis.cond_text(c) for c, lv, rv, met in results if met is None]
+    if missing:
+        raise UserError("Şu koşullar için yeterli veri yok: " + ", ".join(missing))
+    msg = _add(store, a)
+    return msg + "\n\nŞu anki durum:\n" + "\n".join(analysis.eval_lines(results))
+
+
+def cmd_gostergeler(store, data, args):
+    lines = [f"• {k} — {v}" for k, v in analysis.INDICATORS.items()]
+    return ("🧰 /kosul göstergeleri\n" + "\n".join(lines) +
+            "\n\nBiçim: gösterge<değer@zaman veya gösterge>gösterge@zaman"
+            "\nZaman: 5m 15m 1h 4h 1d (yazmazsan 1d)"
+            "\nÖrnekler:\n/kosul BTC rsi<30 fiyat>ma200"
+            "\n/kosul ETH stoch<20@4h macd>0@4h"
+            "\n/kosul THYAO bb<0 hacim>1.5 adx<20"
+            "\n/kosul SOL ma50>ma200 rsi<40@1h"
+            "\nKoşulların HEPSİ aynı anda sağlanınca bildirim gelir.")
+
+
 # ---------------- /check ----------------
-def _rsi_line(label, r):
-    if r is None:
-        return f"{label}: veri yetersiz"
-    if r < 30:
-        zone = "aşırı satım bölgesi 🟢"
-    elif r > 70:
-        zone = "aşırı alım bölgesi 🔴"
-    else:
-        zone = "nötr ⚪"
-    return f"{label}: {r:.1f} · {zone}"
-
-
-def _pct(v):
-    if v is None:
-        return "-"
-    return "%0.0" if abs(v) < 0.05 else f"%{v:+.1f}"
-
-
-def analyze(data, market, symbol) -> str:
-    data = CycleCache(data)
-    u, name = unit(market, symbol), display(symbol)
-    price = data.price(market, symbol)
-    d1 = data.closes(market, symbol, "1d", 400)
-    h4 = data.closes(market, symbol, "4h", 200)
-    h1 = data.closes(market, symbol, "1h", 200)
-    per_year = 365 if market == "crypto" else 252  # BIST'te yılda ~252 işlem günü
-
-    ch24 = data.daily_change(market, symbol)
-    out = [f"🔍 {name} · {fmt(price)}{u}",
-           f"Değişim: 24s {_pct(ch24)} · 7g {_pct(pct_change(d1, 7 if market == 'crypto' else 5))}"
-           f" · 30g {_pct(pct_change(d1, 30 if market == 'crypto' else 21))}"]
-    year = d1[-per_year:]
-    if len(year) >= 20:
-        hi, lo = max(year), min(year)
-        out.append(f"52 hafta (kapanış): en yüksek {fmt(hi)} ({_pct((price / hi - 1) * 100)})"
-                   f" · en düşük {fmt(lo)} ({_pct((price / lo - 1) * 100)})")
-
-    out += ["", f"📊 RSI({RSI_PERIOD})",
-            _rsi_line("1 saat", rsi(h1)), _rsi_line("4 saat", rsi(h4)), _rsi_line("Günlük", rsi(d1))]
-
-    out += ["", "📈 Trend (günlük)"]
-    up = total = 0
-    for n in (20, 50, 200):
-        ma = sma(d1, n)
-        if ma is None:
-            out.append(f"MA{n}: veri yetersiz")
-            continue
-        above = price > ma
-        up, total = up + above, total + 1
-        out.append(f"Fiyat MA{n} {'üstünde 🟢' if above else 'altında 🔴'} "
-                   f"(MA{n}={fmt(ma)}, {_pct((price / ma - 1) * 100)})")
-
-    state, ago = last_cross(d1[:-1], 50, 200)  # sadece kapanmış mumlar
-    if state:
-        up, total = up + (state == "up"), total + 1
-        kind = "golden cross 🟢 (MA50 > MA200)" if state == "up" else "death cross 🔴 (MA50 < MA200)"
-        when = "" if ago is None else (" · son mumda oluştu" if ago == 0 else f" · {ago} gün önce oluştu")
-        out.append(f"MA50/MA200: {kind}{when}")
-    else:
-        out.append("MA50/MA200: veri yetersiz")
-
-    m = macd(d1)
-    if m:
-        pos = m[2] > 0
-        up, total = up + pos, total + 1
-        out.append(f"MACD(12,26,9): histogram {'pozitif 🟢' if pos else 'negatif 🔴'}")
-
-    out += ["", "🧭 Özet"]
-    if total:
-        if up / total >= 0.7:
-            trend = "ağırlıklı yükseliş yönlü"
-        elif up / total <= 0.3:
-            trend = "ağırlıklı düşüş yönlü"
-        else:
-            trend = "karışık"
-        out.append(f"Trend göstergelerinin {up}/{total}'i yükseliş yönlü → {trend}.")
-    notes = [f"{lbl} RSI {'aşırı satım' if r < 30 else 'aşırı alım'} bölgesinde"
-             for lbl, r in (("1 saatlik", rsi(h1)), ("4 saatlik", rsi(h4)), ("Günlük", rsi(d1)))
-             if r is not None and (r < 30 or r > 70)]
-    out.append((". ".join(notes) + ".") if notes else "RSI hiçbir zaman diliminde aşırı bölgede değil.")
-    if market == "bist":
-        out.append("ℹ️ BIST verisi ~15 dk gecikmeli.")
-    out.append("⚠️ Teknik göstergelerin özetidir, yatırım tavsiyesi değildir.")
-    return "\n".join(out)
-
-
-def cmd_check(store, data, args):
-    _need(args, 1, "/check THYAO")
-    return "\n\n━━━━━━━━━━\n\n".join(analyze(data, *_resolve(data, a)) for a in args[:3])
+def check_report(data, text):
+    """(rapor metni, grafik png, isim) döner."""
+    market, symbol = _resolve(data, text)
+    body, d1 = analysis.report(data, market, symbol)
+    png = analysis.chart(d1, f"{display(symbol)} · günlük") if len(d1["c"]) >= 30 else None
+    return body, png, display(symbol)

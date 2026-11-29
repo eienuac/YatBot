@@ -28,6 +28,9 @@ Bot sadece `TELEGRAM_OWNER_ID`'deki hesaba cevap verir, başkalarını yok sayar
 | `/degisim BTC -5 1h` | 1 saatte %5 düşüş (pencere: `1h`, `4h`, `24h`) |
 | `/rsi THYAO < 30 4h` | RSI(14) eşiği (mum: `5m 15m 1h 4h 1d`) |
 | `/kesisim BTC 50 200 1d` | MA50/MA200 kesişimi (golden / death cross) |
+| `/kosul BTC rsi<30 fiyat>ma200` | Kombine alarm: koşulların **hepsi** sağlanınca bildirir |
+| `/gostergeler` | `/kosul`'da kullanılabilecek göstergeler |
+| `/check THYAO` | Grafik + tüm göstergelerin özeti (en fazla 3 sembol) |
 | `/liste`, `/sil 3`, `/sil hepsi` | Alarm yönetimi |
 | `/fiyat BTC THYAO` | Anlık fiyat + günlük değişim |
 | `/takip BTC THYAO`, `/cikar BTC` | Günlük özet listesi |
@@ -35,6 +38,38 @@ Bot sadece `TELEGRAM_OWNER_ID`'deki hesaba cevap verir, başkalarını yok sayar
 
 Bir alarm tetiklenince, koşul bozulup tekrar sağlanana kadar ve en az 1 saat
 geçmeden yeniden bildirmez (fiyat eşik etrafında dalgalanınca mesaj yağmuru olmaz).
+
+## Kombine alarm (`/kosul`)
+
+Biçim: `gösterge<değer@zaman` veya `gösterge>gösterge@zaman`. Zaman yazılmazsa `1d`.
+
+| Gösterge | Anlamı |
+|---|---|
+| `fiyat` | Son kapanış |
+| `rsi` | RSI(14), 0-100 |
+| `stoch` | Stochastic %K(14,3,3), 0-100 |
+| `macd` | MACD histogramı (>0 yükseliş momentumu) |
+| `adx` | ADX(14) trend gücü |
+| `hacim` | Son kapanmış mumun hacmi / 20 mum ortalaması |
+| `bb` | Bollinger %B (0 = alt bant, 1 = üst bant) |
+| `ma50`, `ema21`… | Basit / üstel hareketli ortalama (2-300) |
+
+```
+/kosul BTC rsi<30 fiyat>ma200
+/kosul ETH stoch<20@4h macd>0@4h
+/kosul THYAO bb<0 hacim>1.5 adx<20
+```
+
+## `/check` neye bakıyor
+
+- **Trend:** fiyatın MA20/50/200'e göre konumu, MA50/MA200 kesişimi, MACD, ADX yönü (+DI/-DI)
+- **Trend gücü:** ADX (<20 yatay, >25 güçlü trend)
+- **Aşırı alım/satım:** RSI (1s/4s/günlük), Stochastic, Bollinger bantları
+- **Sıkışma:** Bollinger bant genişliği son 6 ayın en darındaysa
+- **Hacim:** dünkü hacim / 20 günlük ortalama
+
+ADX yüksekken trend göstergeleri, düşükken osilatörler (RSI/Stoch/Bollinger) daha anlamlıdır.
+Hiçbir göstergesi tek başına "al/sat" sinyali değildir.
 
 ## Bilmen gerekenler
 - Bot **sadece bilgisayar açıkken** çalışır. Windows'un uyku moduna girmesini
@@ -46,6 +81,7 @@ geçmeden yeniden bildirmez (fiyat eşik etrafında dalgalanınca mesaj yağmuru
 - `bot.py` — Telegram bağlantısı ve zamanlanmış işler
 - `commands.py` — komutların mantığı
 - `engine.py` — alarm değerlendirme
-- `indicators.py` — RSI, hareketli ortalama, yüzde değişim
+- `indicators.py` — RSI, MA/EMA, MACD, Bollinger, Stochastic, ADX, hacim
+- `analysis.py` — `/check` raporu, grafik, `/kosul` koşulları
 - `data.py` — Binance / Yahoo veri kaynakları
 - `storage.py` — SQLite

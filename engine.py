@@ -1,6 +1,7 @@
 """Alarm değerlendirme motoru."""
 import logging
 
+import analysis
 from data import CycleCache, display, fmt, unit
 from indicators import ma_state, pct_change, rsi
 from storage import Alert, Store
@@ -26,6 +27,8 @@ def describe(a: Alert) -> str:
         return f"{name} RSI({RSI_PERIOD}, {p['interval']}) {p['value']:g} {yon}"
     if a.kind == "cross":
         return f"{name} MA{p['fast']}/MA{p['slow']} kesişiminde ({p['interval']})"
+    if a.kind == "combo":
+        return f"{name}: " + " VE ".join(analysis.cond_text(c) for c in p["conds"]) + " olunca"
     return a.kind
 
 
@@ -76,6 +79,13 @@ def evaluate(a: Alert, data, now: float) -> str | None:
         if prev is not None and prev != state:
             tur = "🟢 Yukarı kesişim (golden cross)" if state == "up" else "🔴 Aşağı kesişim (death cross)"
             return f"{tur}: {name} MA{p['fast']} / MA{p['slow']} ({p['interval']})\nSon kapanış: {fmt(closes[-1])}{u}"
+
+    elif a.kind == "combo":
+        results = analysis.eval_conditions(data, a.market, a.symbol, p["conds"])
+        if any(met is None for *_, met in results):
+            return None  # veri yetersizse karar verme
+        if _edge(a, all(met for *_, met in results), now):
+            return f"🎯 {name}: tüm koşullar sağlandı\n" + "\n".join(analysis.eval_lines(results))
     return None
 
 

@@ -38,15 +38,21 @@ class MarketData:
 
     # ---------- Yahoo ----------
     @staticmethod
-    def _yahoo_hist(symbol, interval):
+    def _yahoo_candles(symbol, interval):
         import yfinance as yf
         if interval == "4h":  # Yahoo'da 4 saatlik mum yok, 1 saatlikten üret
             df = yf.Ticker(symbol).history(period="180d", interval="1h")
-            if df.empty:
-                return []
-            return df["Close"].resample("4h").last().dropna().tolist()
-        df = yf.Ticker(symbol).history(period=YAHOO_PERIOD[interval], interval=interval)
-        return [] if df.empty else df["Close"].dropna().tolist()
+            if not df.empty:
+                df = df.resample("4h").agg({"Open": "first", "High": "max", "Low": "min",
+                                            "Close": "last", "Volume": "sum"})
+        else:
+            df = yf.Ticker(symbol).history(period=YAHOO_PERIOD[interval], interval=interval)
+        if df.empty:
+            return empty_candles()
+        df = df.dropna(subset=["Close"])
+        return {"t": [ts.timestamp() for ts in df.index], "o": df["Open"].tolist(),
+                "h": df["High"].tolist(), "l": df["Low"].tolist(),
+                "c": df["Close"].tolist(), "v": df["Volume"].tolist()}
 
     # ---------- ortak arayüz ----------
     def resolve(self, text: str) -> tuple[str, str]:
@@ -59,7 +65,7 @@ class MarketData:
             return "crypto", t
         if t + "USDT" in syms:
             return "crypto", t + "USDT"
-        if self._yahoo_hist(t + ".IS", "1d"):
+        if self._yahoo_candles(t + ".IS", "1d")["c"]:
             return "bist", t + ".IS"
         raise LookupError(f"'{text}' bulunamadı. Kripto için BTC, BIST için THYAO gibi yaz.")
 
@@ -69,20 +75,34 @@ class MarketData:
         import yfinance as yf
         return float(yf.Ticker(symbol).fast_info["last_price"])
 
-    def closes(self, market, symbol, interval, limit) -> list[float]:
-        """Kapanış fiyatları, eskiden yeniye. Son eleman henüz kapanmamış mumdur."""
+    def candles(self, market, symbol, interval, limit) -> dict:
+        """{'t','o','h','l','c','v'} listeleri, eskiden yeniye.
+        Son mum henüz kapanmamış olabilir."""
         if market == "crypto":
             rows = self._binance("/api/v3/klines",
                                  {"symbol": symbol, "interval": interval, "limit": min(limit, 1000)})
-            return [float(r[4]) for r in rows]
-        return self._yahoo_hist(symbol, interval)[-limit:]
+            return {"t": [r[0] / 1000 for r in rows], "o": [float(r[1]) for r in rows],
+                    "h": [float(r[2]) for r in rows], "l": [float(r[3]) for r in rows],
+                    "c": [float(r[4]) for r in rows], "v": [float(r[5]) for r in rows]}
+        return tail(self._yahoo_candles(symbol, interval), limit)
+
+    def closes(self, market, symbol, interval, limit) -> list[float]:
+        return self.candles(market, symbol, interval, limit)["c"]
 
     def daily_change(self, market, symbol) -> float | None:
         if market == "crypto":
             d = self._binance("/api/v3/ticker/24hr", {"symbol": symbol})
             return float(d["priceChangePercent"])
-        c = self._yahoo_hist(symbol, "1d")
+        c = self._yahoo_candles(symbol, "1d")["c"]
         return (c[-1] / c[-2] - 1) * 100 if len(c) >= 2 else None
+
+
+def empty_candles():
+    return {k: [] for k in "tohlcv"}
+
+
+def tail(c: dict, n: int) -> dict:
+    return {k: v[-n:] for k, v in c.items()}
 
 
 class CycleCache:
@@ -95,16 +115,21 @@ class CycleCache:
             self.memo[key] = fn()
         return self.memo[key]
 
+    def resolve(self, text):
+        return self.src.resolve(text)
+
     def price(self, m, s):
         return self._get(("p", m, s), lambda: self.src.price(m, s))
 
-    def closes(self, m, s, i, n):
-        # en uzun isteği çekip kısaltarak döndür
+    def candles(self, m, s, i, n):
         key = ("c", m, s, i)
         have = self.memo.get(key)
-        if have is None or have[1] < n:
-            self.memo[key] = (self.src.closes(m, s, i, n), n)
-        return self.memo[key][0][-n:]
+        if have is None or have[1] < n:  # en uzun isteği sakla, kısaltarak döndür
+            self.memo[key] = (self.src.candles(m, s, i, n), n)
+        return tail(self.memo[key][0], n)
+
+    def closes(self, m, s, i, n):
+        return self.candles(m, s, i, n)["c"]
 
     def daily_change(self, m, s):
         return self._get(("d", m, s), lambda: self.src.daily_change(m, s))

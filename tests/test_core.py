@@ -1,6 +1,6 @@
 import pytest
 from commands import UserError, cmd_alarm, cmd_degisim, cmd_kesisim, cmd_liste, cmd_rsi, cmd_sil, parse_number, parse_time
-from engine import evaluate, run_checks
+from engine import describe, evaluate, run_checks
 from indicators import ma_state, pct_change, rsi, sma
 from storage import Alert, Store
 
@@ -9,6 +9,7 @@ class FakeData:
     def __init__(self):
         self.prices = {"BTCUSDT": 60000.0, "THYAO.IS": 314.0}
         self.series = {}
+        self.volume = {}
 
     def resolve(self, t):
         t = t.upper()
@@ -18,6 +19,12 @@ class FakeData:
 
     def price(self, m, s): return self.prices[s]
     def closes(self, m, s, i, n): return self.series[(s, i)][-n:]
+
+    def candles(self, m, s, i, n):
+        c = self.closes(m, s, i, n)
+        vol = self.volume.get((s, i), [1000.0] * len(c))[-n:]
+        return {"t": [86400.0 * k for k in range(len(c))], "o": [c[0]] + c[:-1],
+                "h": [x * 1.01 for x in c], "l": [x * 0.99 for x in c], "c": c, "v": vol}
     def daily_change(self, m, s): return 1.5
 
 
@@ -124,16 +131,65 @@ def test_macd_and_last_cross():
     assert last_cross([5.0, 6.0, 7.0, 8.0, 9.0], 2, 4) == ("up", None)   # hiç kesişim yok
 
 
-def test_check_command(store):
-    from commands import cmd_check
+def test_check_report_and_chart(store):
+    from commands import check_report
     d = FakeData()
     rising = [100.0 + 0.01 * i * i for i in range(400)]  # hızlanan yükseliş
     for i in ("1d", "4h", "1h"):
         d.series[("BTCUSDT", i)] = rising
     d.prices["BTCUSDT"] = rising[-1]
-    out = cmd_check(store, d, ["BTC"])
-    assert "🔍 BTC" in out and "aşırı alım" in out and "5/5" in out and "yatırım tavsiyesi" in out
-    d.series[("THYAO.IS", "1d")] = [300.0] * 30   # kısa veri: çökmemeli
-    d.series[("THYAO.IS", "4h")] = d.series[("THYAO.IS", "1h")] = [300.0] * 30
-    out = cmd_check(store, d, ["THYAO"])
-    assert "veri yetersiz" in out and "gecikmeli" in out
+    text, png, name = check_report(d, "BTC")
+    assert name == "BTC" and "aşırı alım" in text and "6/6 yükseliş" in text and "ADX" in text
+    assert "Stochastic" in text and "Bollinger" in text and "yatırım tavsiyesi" in text
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    for i in ("1d", "4h", "1h"):                    # kısa veri: çökmemeli, grafik yok
+        d.series[("THYAO.IS", i)] = [300.0] * 25
+    text, png, _ = check_report(d, "THYAO")
+    assert "veri yetersiz" in text and "gecikmeli" in text and png is None
+
+
+def test_new_indicators():
+    from indicators import adx, bollinger, stochastic, volume_ratio
+    up = [100.0 + i for i in range(60)]
+    h, l = [x + 1 for x in up], [x - 1 for x in up]
+    a = adx(h, l, up)
+    assert a[0] > 25 and a[1] > a[2]                 # güçlü yükseliş trendi
+    k, dd = stochastic(h, l, up)
+    assert k > 80
+    b = bollinger([10.0] * 19 + [20.0])
+    assert b["pct_b"] > 1                             # sıçrama üst bandın üstünde
+    assert volume_ratio([100.0] * 21 + [300.0, 5.0]) == 3.0  # açık mumun (5) hacmi yok sayılır
+    assert stochastic([1.0], [1.0], [1.0]) is None and adx([1.0], [1.0], [1.0]) is None
+
+
+def test_parse_conditions():
+    from analysis import ConditionError, parse_conditions
+    cs = parse_conditions(["rsi", "<", "30@4h", "ve", "fiyat>ma200", "hacim>=1,5", "price<ema21@1h"])
+    assert cs[0] == {"l": "rsi", "op": "<", "r": 30.0, "i": "4h"}
+    assert cs[1] == {"l": "fiyat", "op": ">", "r": "ma200", "i": "1d"}
+    assert cs[2]["r"] == 1.5 and cs[3]["l"] == "fiyat" and cs[3]["r"] == "ema21"
+    for bad in (["rsi"], ["foo<3"], ["ma1000>3"], ["rsi<rsi"], [], ["rsi<30@2h"]):
+        with pytest.raises(ConditionError):
+            parse_conditions(bad)
+
+
+def test_combo_alert(store):
+    from commands import cmd_kosul
+    d = FakeData()
+    falling = [float(x) for x in range(400, 100, -1)]
+    d.series[("BTCUSDT", "1d")] = falling
+    out = cmd_kosul(store, d, ["BTC", "rsi<30", "fiyat<ma50"])
+    assert "Alarm #1" in out and out.count("✅") == 3  # kurulum + 2 koşul
+    alerts = store.alerts()
+    assert "VE" in describe(alerts[0])
+    msgs = run_checks(store, d, 0)
+    assert len(msgs) == 1 and "tüm koşullar sağlandı" in msgs[0]
+    assert run_checks(store, d, 10) == []             # tekrar bildirmez
+    out = cmd_kosul(store, d, ["BTC", "rsi>70", "fiyat<ma50"])
+    assert "❌" in out
+    assert run_checks(store, d, 20) == []             # 2. alarm: koşullardan biri sağlanmıyor
+    with pytest.raises(UserError):
+        cmd_kosul(store, d, ["BTC", "rsi<"])
+    d.series[("BTCUSDT", "4h")] = [1.0] * 5
+    with pytest.raises(UserError):                    # veri yetersiz
+        cmd_kosul(store, d, ["BTC", "rsi<30@4h"])

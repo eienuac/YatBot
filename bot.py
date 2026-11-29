@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from telegram import Update
+from telegram.constants import ChatAction
 from telegram.ext import Application, CommandHandler, ContextTypes
 
 import commands as c
@@ -107,6 +108,29 @@ async def ozet(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(text)
 
 
+async def check(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not is_owner(update):
+        return
+    args = ctx.args or []
+    if not args:
+        await update.message.reply_text("Kullanım: /check THYAO  (en fazla 3 sembol)")
+        return
+    for sym in args[:3]:
+        await ctx.bot.send_chat_action(update.effective_chat.id, ChatAction.UPLOAD_PHOTO)
+        try:
+            text, png, name = await asyncio.to_thread(c.check_report, data, sym)
+        except c.UserError as e:
+            await update.message.reply_text(f"⚠️ {e}")
+            continue
+        except Exception:
+            log.exception("check hatası")
+            await update.message.reply_text(f"❌ {sym} analiz edilemedi, loga bak.")
+            continue
+        if png:
+            await update.message.reply_photo(png, caption=f"{name} · son 180 gün")
+        await update.message.reply_text(text)
+
+
 def main():
     if not TOKEN:
         raise SystemExit("TELEGRAM_TOKEN eksik. .env dosyasını doldur (bkz. .env.example).")
@@ -114,9 +138,10 @@ def main():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler(["yardim", "help"], yardim))
     app.add_handler(CommandHandler("ozet", ozet))
+    app.add_handler(CommandHandler(["check", "analiz"], check))
     for name, fn in {"alarm": c.cmd_alarm, "degisim": c.cmd_degisim, "rsi": c.cmd_rsi,
                      "kesisim": c.cmd_kesisim, "liste": c.cmd_liste, "sil": c.cmd_sil,
-                     "fiyat": c.cmd_fiyat, "check": c.cmd_check, "analiz": c.cmd_check, "takip": c.cmd_takip, "cikar": c.cmd_cikar}.items():
+                     "fiyat": c.cmd_fiyat, "kosul": c.cmd_kosul, "gostergeler": c.cmd_gostergeler, "takip": c.cmd_takip, "cikar": c.cmd_cikar}.items():
         app.add_handler(CommandHandler(name, handler(fn)))
 
     if OWNER is None:
