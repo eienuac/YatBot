@@ -1,0 +1,94 @@
+"""SQLite ile alarm, takip listesi ve ayar saklama."""
+import json
+import sqlite3
+import time
+from dataclasses import dataclass
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS alerts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL, market TEXT NOT NULL, symbol TEXT NOT NULL,
+  params TEXT NOT NULL, armed INTEGER NOT NULL DEFAULT 1,
+  last_fired REAL, state TEXT, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS watchlist(
+  market TEXT NOT NULL, symbol TEXT NOT NULL, PRIMARY KEY(market, symbol));
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+"""
+
+
+@dataclass
+class Alert:
+    id: int | None
+    kind: str      # price | change | rsi | cross
+    market: str    # crypto | bist
+    symbol: str    # BTCUSDT | THYAO.IS
+    params: dict
+    armed: bool = True
+    last_fired: float | None = None
+    state: str | None = None
+
+
+class Store:
+    def __init__(self, path="fiyatbot.db"):
+        self.path = path
+        with self._c() as c:
+            c.executescript(SCHEMA)
+
+    def _c(self):
+        # Her işlemde yeni bağlantı: bot ve arka plan işi farklı thread'lerde güvenle çalışır
+        return sqlite3.connect(self.path)
+
+    # --- alarmlar ---
+    def add_alert(self, a: Alert) -> int:
+        with self._c() as c:
+            cur = c.execute(
+                "INSERT INTO alerts(kind,market,symbol,params,created) VALUES(?,?,?,?,?)",
+                (a.kind, a.market, a.symbol, json.dumps(a.params), time.time()))
+            return cur.lastrowid
+
+    def alerts(self) -> list[Alert]:
+        with self._c() as c:
+            rows = c.execute("SELECT id,kind,market,symbol,params,armed,last_fired,state "
+                             "FROM alerts ORDER BY id").fetchall()
+        return [Alert(r[0], r[1], r[2], r[3], json.loads(r[4]), bool(r[5]), r[6], r[7])
+                for r in rows]
+
+    def save_state(self, a: Alert):
+        with self._c() as c:
+            c.execute("UPDATE alerts SET armed=?, last_fired=?, state=? WHERE id=?",
+                      (int(a.armed), a.last_fired, a.state, a.id))
+
+    def delete_alert(self, alert_id: int) -> bool:
+        with self._c() as c:
+            return c.execute("DELETE FROM alerts WHERE id=?", (alert_id,)).rowcount > 0
+
+    def delete_all_alerts(self) -> int:
+        with self._c() as c:
+            return c.execute("DELETE FROM alerts").rowcount
+
+    # --- takip listesi ---
+    def watch(self, market, symbol):
+        with self._c() as c:
+            c.execute("INSERT OR IGNORE INTO watchlist VALUES(?,?)", (market, symbol))
+
+    def unwatch(self, market, symbol) -> bool:
+        with self._c() as c:
+            return c.execute("DELETE FROM watchlist WHERE market=? AND symbol=?",
+                             (market, symbol)).rowcount > 0
+
+    def watchlist(self) -> list[tuple[str, str]]:
+        with self._c() as c:
+            return c.execute("SELECT market, symbol FROM watchlist ORDER BY market, symbol").fetchall()
+
+    # --- ayarlar ---
+    def get(self, key, default=None):
+        with self._c() as c:
+            r = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return r[0] if r else default
+
+    def set(self, key, value):
+        with self._c() as c:
+            if value is None:
+                c.execute("DELETE FROM settings WHERE key=?", (key,))
+            else:
+                c.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, value))

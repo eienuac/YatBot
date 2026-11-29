@@ -1,0 +1,128 @@
+"""Piyasa verisi: kripto için Binance, BIST için Yahoo Finance (yfinance)."""
+import logging
+import time
+
+import requests
+
+log = logging.getLogger(__name__)
+
+BINANCE_HOSTS = ["https://api.binance.com", "https://data-api.binance.vision"]
+QUOTES = ("USDT", "TRY", "USDC", "FDUSD", "BTC", "ETH")
+INTERVALS = ("5m", "15m", "1h", "4h", "1d")
+# yfinance'ın her mum aralığı için izin verdiği geçmiş
+YAHOO_PERIOD = {"5m": "5d", "15m": "30d", "1h": "60d", "1d": "2y"}
+
+
+class MarketData:
+    def __init__(self):
+        self.s = requests.Session()
+        self._symbols, self._symbols_at = None, 0.0
+
+    # ---------- Binance ----------
+    def _binance(self, path, params=None):
+        err = None
+        for host in BINANCE_HOSTS:  # biri engelliyse diğerini dene
+            try:
+                r = self.s.get(host + path, params=params, timeout=10)
+                r.raise_for_status()
+                return r.json()
+            except requests.RequestException as e:
+                err = e
+        raise err
+
+    def crypto_symbols(self) -> set[str]:
+        if self._symbols is None or time.time() - self._symbols_at > 86400:
+            self._symbols = {d["symbol"] for d in self._binance("/api/v3/ticker/price")}
+            self._symbols_at = time.time()
+        return self._symbols
+
+    # ---------- Yahoo ----------
+    @staticmethod
+    def _yahoo_hist(symbol, interval):
+        import yfinance as yf
+        if interval == "4h":  # Yahoo'da 4 saatlik mum yok, 1 saatlikten üret
+            df = yf.Ticker(symbol).history(period="180d", interval="1h")
+            if df.empty:
+                return []
+            return df["Close"].resample("4h").last().dropna().tolist()
+        df = yf.Ticker(symbol).history(period=YAHOO_PERIOD[interval], interval=interval)
+        return [] if df.empty else df["Close"].dropna().tolist()
+
+    # ---------- ortak arayüz ----------
+    def resolve(self, text: str) -> tuple[str, str]:
+        """'BTC' -> ('crypto','BTCUSDT'), 'THYAO' -> ('bist','THYAO.IS')."""
+        t = text.strip().upper()
+        if t.endswith(".IS"):
+            return "bist", t
+        syms = self.crypto_symbols()
+        if t in syms and t.endswith(QUOTES):
+            return "crypto", t
+        if t + "USDT" in syms:
+            return "crypto", t + "USDT"
+        if self._yahoo_hist(t + ".IS", "1d"):
+            return "bist", t + ".IS"
+        raise LookupError(f"'{text}' bulunamadı. Kripto için BTC, BIST için THYAO gibi yaz.")
+
+    def price(self, market, symbol) -> float:
+        if market == "crypto":
+            return float(self._binance("/api/v3/ticker/price", {"symbol": symbol})["price"])
+        import yfinance as yf
+        return float(yf.Ticker(symbol).fast_info["last_price"])
+
+    def closes(self, market, symbol, interval, limit) -> list[float]:
+        """Kapanış fiyatları, eskiden yeniye. Son eleman henüz kapanmamış mumdur."""
+        if market == "crypto":
+            rows = self._binance("/api/v3/klines",
+                                 {"symbol": symbol, "interval": interval, "limit": min(limit, 1000)})
+            return [float(r[4]) for r in rows]
+        return self._yahoo_hist(symbol, interval)[-limit:]
+
+    def daily_change(self, market, symbol) -> float | None:
+        if market == "crypto":
+            d = self._binance("/api/v3/ticker/24hr", {"symbol": symbol})
+            return float(d["priceChangePercent"])
+        c = self._yahoo_hist(symbol, "1d")
+        return (c[-1] / c[-2] - 1) * 100 if len(c) >= 2 else None
+
+
+class CycleCache:
+    """Bir kontrol turunda aynı veriyi tekrar tekrar çekmemek için önbellek."""
+    def __init__(self, src):
+        self.src, self.memo = src, {}
+
+    def _get(self, key, fn):
+        if key not in self.memo:
+            self.memo[key] = fn()
+        return self.memo[key]
+
+    def price(self, m, s):
+        return self._get(("p", m, s), lambda: self.src.price(m, s))
+
+    def closes(self, m, s, i, n):
+        # en uzun isteği çekip kısaltarak döndür
+        key = ("c", m, s, i)
+        have = self.memo.get(key)
+        if have is None or have[1] < n:
+            self.memo[key] = (self.src.closes(m, s, i, n), n)
+        return self.memo[key][0][-n:]
+
+    def daily_change(self, m, s):
+        return self._get(("d", m, s), lambda: self.src.daily_change(m, s))
+
+
+def display(symbol: str) -> str:
+    if symbol.endswith(".IS"):
+        return symbol[:-3]
+    return symbol[:-4] if symbol.endswith("USDT") else symbol
+
+
+def unit(market, symbol) -> str:
+    if market == "bist" or symbol.endswith("TRY"):
+        return "₺"
+    return "$" if symbol.endswith(("USDT", "USDC", "FDUSD")) else ""
+
+
+def fmt(v: float) -> str:
+    if v is None:
+        return "-"
+    return f"{v:,.2f}" if abs(v) >= 1 else f"{v:.6g}"

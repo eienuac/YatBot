@@ -1,0 +1,134 @@
+"""Kişisel fiyat alarm botu. Çalıştır: python bot.py (veya Windows'ta baslat.bat)"""
+import asyncio
+import datetime
+import logging
+import os
+import time
+from zoneinfo import ZoneInfo
+
+from dotenv import load_dotenv
+from telegram import Update
+from telegram.ext import Application, CommandHandler, ContextTypes
+
+import commands as c
+from data import MarketData
+from engine import run_checks
+from storage import Store
+
+load_dotenv()
+logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s", level=logging.INFO)
+logging.getLogger("httpx").setLevel(logging.WARNING)  # token içeren URL'leri loglama
+logging.getLogger("yfinance").setLevel(logging.CRITICAL)
+log = logging.getLogger("fiyatbot")
+
+TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
+OWNER = int(os.environ["TELEGRAM_OWNER_ID"]) if os.environ.get("TELEGRAM_OWNER_ID", "").strip() else None
+CHECK_SECONDS = int(os.environ.get("CHECK_SECONDS", "60"))
+TZ = ZoneInfo("Europe/Istanbul")
+
+store = Store()
+data = MarketData()
+
+
+def is_owner(update: Update) -> bool:
+    return OWNER is not None and update.effective_user and update.effective_user.id == OWNER
+
+
+def handler(fn):
+    """Komut fonksiyonunu Telegram'a bağlar: sadece sahibe cevap verir, hataları yakalar."""
+    async def wrapped(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        if not is_owner(update):
+            return  # yabancılara sessiz kal
+        try:
+            text = await asyncio.to_thread(fn, store, data, ctx.args or [])
+        except c.UserError as e:
+            text = f"⚠️ {e}"
+        except Exception:
+            log.exception("Komut hatası")
+            text = "❌ Beklenmeyen bir hata oldu, bot penceresindeki loga bak."
+        await update.message.reply_text(text)
+    return wrapped
+
+
+async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    if OWNER is None:
+        await update.message.reply_text(
+            f"Merhaba! Senin Telegram ID'n: {uid}\n\n"
+            f".env dosyasına şunu yaz ve botu yeniden başlat:\nTELEGRAM_OWNER_ID={uid}")
+    elif is_owner(update):
+        await update.message.reply_text("Bot hazır 🚀\n\n" + c.HELP)
+
+
+async def yardim(update: Update, ctx):
+    if is_owner(update):
+        await update.message.reply_text(c.HELP)
+
+
+# ---------- arka plan işleri ----------
+async def check_job(ctx: ContextTypes.DEFAULT_TYPE):
+    msgs = await asyncio.to_thread(run_checks, store, data, time.time())
+    for m in msgs:
+        await ctx.bot.send_message(OWNER, m)
+
+
+async def summary_job(ctx: ContextTypes.DEFAULT_TYPE):
+    text = await asyncio.to_thread(c.summary_text, store, data)
+    await ctx.bot.send_message(OWNER, text)
+
+
+def schedule_summary(app: Application, hhmm: str | None):
+    for job in app.job_queue.get_jobs_by_name("ozet"):
+        job.schedule_removal()
+    if hhmm:
+        h, m = c.parse_time(hhmm)
+        app.job_queue.run_daily(summary_job, datetime.time(h, m, tzinfo=TZ), name="ozet")
+
+
+async def ozet(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not is_owner(update):
+        return
+    args = ctx.args or []
+    try:
+        if not args:
+            text = await asyncio.to_thread(c.summary_text, store, data)
+        elif args[0].lower() in ("kapat", "iptal"):
+            store.set("summary_time", None)
+            schedule_summary(ctx.application, None)
+            text = "Günlük özet kapatıldı."
+        else:
+            h, m = c.parse_time(args[0])
+            hhmm = f"{h:02d}:{m:02d}"
+            store.set("summary_time", hhmm)
+            schedule_summary(ctx.application, hhmm)
+            text = f"☀️ Günlük özet her gün {hhmm}'de gönderilecek (Türkiye saati)."
+    except c.UserError as e:
+        text = f"⚠️ {e}"
+    await update.message.reply_text(text)
+
+
+def main():
+    if not TOKEN:
+        raise SystemExit("TELEGRAM_TOKEN eksik. .env dosyasını doldur (bkz. .env.example).")
+    app = Application.builder().token(TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler(["yardim", "help"], yardim))
+    app.add_handler(CommandHandler("ozet", ozet))
+    for name, fn in {"alarm": c.cmd_alarm, "degisim": c.cmd_degisim, "rsi": c.cmd_rsi,
+                     "kesisim": c.cmd_kesisim, "liste": c.cmd_liste, "sil": c.cmd_sil,
+                     "fiyat": c.cmd_fiyat, "check": c.cmd_check, "analiz": c.cmd_check, "takip": c.cmd_takip, "cikar": c.cmd_cikar}.items():
+        app.add_handler(CommandHandler(name, handler(fn)))
+
+    if OWNER is None:
+        log.warning("TELEGRAM_OWNER_ID boş: bota /start yaz, ID'ni öğren, .env'e ekle.")
+    else:
+        app.job_queue.run_repeating(check_job, interval=CHECK_SECONDS, first=5, name="kontrol")
+        schedule_summary(app, store.get("summary_time"))
+        log.info("Alarm kontrolü her %s sn'de bir çalışacak.", CHECK_SECONDS)
+
+    log.info("Bot çalışıyor. Durdurmak için Ctrl+C.")
+    app.run_polling()
+
+
+if __name__ == "__main__":
+    main()
