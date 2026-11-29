@@ -30,7 +30,9 @@ HELP = """📋 Komutlar
 🔍 Analiz
 /check THYAO — grafik + tüm göstergelerin özeti
 /alim THYAO — alım kurulumu kontrolü (trend + destek + RSI + R/R)
-/tara — takip listesinde alıma uygun olanları bul
+/firsat — piyasayı tara, alıma uygun olanları listele (bist / kripto)
+/firsat otomatik 18:30 — her gün otomatik tara · /firsat kapat
+/tara — sadece takip listesini tara
 /backtest THYAO — /alim stratejisinin geçmiş performansı
 /backtest THYAO rsi<30 fiyat>ma200 — koşulların geçmiş performansı
 

@@ -86,3 +86,27 @@ def test_backtest_conditions():
     assert "20 gün sonra" in text and "rastgele gün" in text
     text = backtest.conditions_report("TEST", c, parse_conditions(["rsi<1"]))
     assert "hiç oluşmadı" in text
+
+
+def test_scanner_format_and_new_flag(tmp_path, monkeypatch):
+    import scanner
+    from storage import Store
+    up = make_candles(wavy_uptrend(500))
+    down = make_candles([400 - 0.5 * i for i in range(500)])
+    fake = {"AAA.IS": up, "BBB.IS": down}
+    monkeypatch.setattr(scanner, "BIST_UNIVERSE", ["AAA", "BBB", "CCC"])   # CCC: veri yok
+    monkeypatch.setattr(scanner, "bist_batch", lambda syms: {s: fake[s] for s in syms if s in fake})
+    store = Store(str(tmp_path / "s.db"))
+    text = scanner.run_scan(store, data=None, scope="bist")
+    assert "Taranan: 2 BIST + 0 kripto (1 veri alınamadı)" in text
+    assert "Alıma uygun" in text and "yatırım tavsiyesi" in text
+    # aynı sonuçla ikinci taramada 🆕 olmamalı
+    assert "🆕" not in scanner.run_scan(store, data=None, scope="bist")
+
+
+def test_scanner_new_flag_logic():
+    import scanner
+    st = strategy.Setup("uygun", 100.0, stop=95.0, target=115.0, rr=3.0)
+    text = scanner.format_scan([("bist", "AAA.IS", st)], 0, "bist", previous=set())
+    assert "AAA 100.00₺ · stop %-5.3 · hedef %+15.0 · R/R 1:3.0 🆕" in text
+    assert "🆕" not in scanner.format_scan([("bist", "AAA.IS", st)], 0, "bist", previous={"AAA.IS"})

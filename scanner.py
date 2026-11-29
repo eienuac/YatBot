@@ -1,0 +1,153 @@
+"""Piyasa taraması: /alim kurallarına uyan sembolleri bulur."""
+import json
+import logging
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+
+import strategy
+from data import display, fmt, unit
+
+log = logging.getLogger(__name__)
+
+# Hacimli BIST hisseleri (Kasım 2026'da Yahoo'da doğrulandı). İstediğin gibi ekle/çıkar.
+BIST_UNIVERSE = """
+AEFES AGHOL AKBNK AKSA AKSEN ALARK ALFAS ANSGR ARCLK ASELS ASTOR BIMAS BRSAN BRYAT BTCIM
+CCOLA CIMSA CLEBI CWENE DOAS DOHOL ECILC EGEEN EKGYO ENERY ENJSA ENKAI EREGL EUPWR FROTO
+GARAN GESAN GLYHO GUBRF HALKB HEKTS ISCTR ISMEN KCAER KCHOL KONTR KONYA KRDMD KTLEV MAVI
+MGROS MIATK ODAS OTKAR OYAKC PASEU PETKM PGSUS REEDR SAHOL SASA SISE SKBNK SMRTG SOKM
+TABGD TAVHL TCELL THYAO TKFEN TOASO TRALT TSKB TTKOM TTRAK TUPRS TURSG ULKER VAKBN VESTL
+YKBNK ZOREN
+""".split()
+
+CRYPTO_TOP_N = 40
+STABLES = {"USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "EUR", "EURI", "USDE", "PYUSD",
+           "AEUR", "XUSD", "USD1", "RLUSD", "BFUSD", "WBTC", "WBETH", "PAXG", "USDS", "U"}
+SCOPES = {"hepsi": ("bist", "crypto"), "bist": ("bist",), "kripto": ("crypto",)}
+LOOKBACK = 400
+
+
+# ---------------- evren ve veri ----------------
+def crypto_universe(data, n=CRYPTO_TOP_N):
+    """Binance'te son 24 saatte en çok işlem gören USDT pariteleri."""
+    rows = data._binance("/api/v3/ticker/24hr")
+    out = []
+    for r in rows:
+        s = r["symbol"]
+        if not s.endswith("USDT"):
+            continue
+        base = s[:-4]
+        if base in STABLES or base.endswith(("UP", "DOWN", "BULL", "BEAR")):
+            continue
+        out.append((float(r["quoteVolume"]), s))
+    return [s for _, s in sorted(out, reverse=True)[:n]]
+
+
+def bist_batch(symbols):
+    """BIST günlük mumlarını tek istekte indirir: {sembol: mum verisi}."""
+    import yfinance as yf
+    tickers = [s if s.endswith(".IS") else s + ".IS" for s in symbols]
+    df = yf.download(tickers, period="2y", interval="1d", group_by="ticker",
+                     progress=False, threads=True, auto_adjust=True)
+    out = {}
+    for t in tickers:
+        try:
+            sub = df[t].dropna(subset=["Close"])
+        except KeyError:
+            continue
+        if sub.empty:
+            continue
+        sub = sub.tail(LOOKBACK)
+        out[t] = {"t": [ts.timestamp() for ts in sub.index], "o": sub["Open"].tolist(),
+                  "h": sub["High"].tolist(), "l": sub["Low"].tolist(),
+                  "c": sub["Close"].tolist(), "v": sub["Volume"].tolist()}
+    return out
+
+
+def _crypto_one(data, sym):
+    try:
+        return sym, data.candles("crypto", sym, "1d", LOOKBACK)
+    except Exception as e:
+        log.warning("%s alınamadı: %s", sym, e)
+        return sym, None
+
+
+# ---------------- tarama ----------------
+def scan(data, scope="hepsi", extra=()):
+    """[(market, sembol, Setup)] ve alınamayan sayısı döner. extra: takip listesi (market, sembol)."""
+    markets = SCOPES[scope]
+    results, failed = [], 0
+    if "bist" in markets:
+        syms = sorted(set(s + ".IS" for s in BIST_UNIVERSE) | {s for m, s in extra if m == "bist"})
+        got = bist_batch(syms)
+        failed += len(syms) - len(got)
+        for s, c in got.items():
+            results.append(("bist", s, strategy.evaluate(c)))
+    if "crypto" in markets:
+        syms = sorted(set(crypto_universe(data)) | {s for m, s in extra if m == "crypto"})
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for s, c in ex.map(lambda x: _crypto_one(data, x), syms):
+                if c is None or not c["c"]:
+                    failed += 1
+                else:
+                    results.append(("crypto", s, strategy.evaluate(c)))
+    return results, failed
+
+
+ORDER = {"uygun": 0, "teyit": 1, "izle": 2, "yok": 3, "veri": 4}
+
+
+def _line(market, sym, st, new):
+    u = unit(market, sym)
+    parts = [f"{display(sym)} {fmt(st.price)}{u}"]
+    if st.stop:
+        parts.append(f"stop %-{(st.price / st.stop - 1) * 100:.1f}")
+    if st.target:
+        parts.append(f"hedef %+{(st.target / st.price - 1) * 100:.1f}")
+    if st.rr:
+        parts.append(f"R/R 1:{st.rr:.1f}")
+    elif st.target is None and st.stop:
+        parts.append("üstte direnç yok")
+    return "• " + " · ".join(parts) + (" 🆕" if new else "")
+
+
+def format_scan(results, failed, scope, previous=()):
+    """Telegram mesajı. previous: önceki taramada 'uygun' olan semboller (🆕 işareti için)."""
+    by = {k: [] for k in ORDER}
+    for m, s, st in results:
+        by[st.verdict].append((m, s, st))
+    for k in by:  # en iyi R/R önce
+        by[k].sort(key=lambda x: -(x[2].rr or 99))
+    n_bist = sum(m == "bist" for m, _, _ in results)
+    n_cr = sum(m == "crypto" for m, _, _ in results)
+    out = [f"🔎 Fırsat taraması · {datetime.now().strftime('%d.%m %H:%M')}",
+           f"Taranan: {n_bist} BIST + {n_cr} kripto" + (f" ({failed} veri alınamadı)" if failed else "")]
+
+    out += ["", f"✅ Alıma uygun ({len(by['uygun'])})"]
+    out += [_line(m, s, st, s not in previous) for m, s, st in by["uygun"]] or ["Şu an yok."]
+    out += ["", f"🟡 Kurulum hazır, teyit bekliyor ({len(by['teyit'])})"]
+    out += [_line(m, s, st, False) for m, s, st in by["teyit"]] or ["Şu an yok."]
+    if by["izle"]:
+        out += ["", f"🟠 1 şart eksik ({len(by['izle'])})"]
+        for m, s, st in by["izle"][:12]:
+            miss = next(x.name for x in st.checks if x.required and not x.ok)
+            out.append(f"• {display(s)} · eksik: {miss}")
+        if len(by["izle"]) > 12:
+            out.append(f"… ve {len(by['izle']) - 12} tane daha")
+    out += ["", f"❌ Uygun değil: {len(by['yok'])} · ❔ veri yetersiz: {len(by['veri'])}",
+            "Detay ve grafik için /alim SEMBOL",
+            "⚠️ Kural tabanlı tarama, yatırım tavsiyesi değildir. BIST ~15 dk gecikmeli."]
+    text = "\n".join(out)
+    return text if len(text) < 4000 else text[:3950] + "\n… (mesaj kısaltıldı)"
+
+
+def run_scan(store, data, scope="hepsi"):
+    """Taramayı yapar, sonucu biçimlendirir, 'uygun' listesini sonraki karşılaştırma için kaydeder."""
+    t0 = time.time()
+    results, failed = scan(data, scope, extra=store.watchlist())
+    key = f"last_scan_{scope}"
+    previous = set(json.loads(store.get(key, "[]")))
+    text = format_scan(results, failed, scope, previous)
+    store.set(key, json.dumps(sorted(s for _, s, st in results if st.verdict == "uygun")))
+    log.info("Tarama (%s) %.1f sn sürdü", scope, time.time() - t0)
+    return text

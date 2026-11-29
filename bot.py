@@ -14,6 +14,7 @@ from telegram.ext import Application, CommandHandler, ContextTypes
 import commands as c
 from data import MarketData
 from engine import run_checks
+import scanner
 from storage import Store
 
 load_dotenv()
@@ -108,6 +109,70 @@ async def ozet(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(text)
 
 
+# ---------- fırsat taraması ----------
+async def firsat_job(ctx: ContextTypes.DEFAULT_TYPE):
+    scope = ctx.job.data or "hepsi"
+    try:
+        text = await asyncio.to_thread(scanner.run_scan, store, data, scope)
+    except Exception:
+        log.exception("Otomatik tarama hatası")
+        text = "❌ Otomatik tarama başarısız oldu, bot penceresindeki loga bak."
+    await ctx.bot.send_message(OWNER, "⏰ Otomatik tarama\n" + text)
+
+
+def schedule_scan(app: Application, setting: str | None):
+    for job in app.job_queue.get_jobs_by_name("firsat"):
+        job.schedule_removal()
+    if setting:
+        hhmm, scope = setting.split("|")
+        h, m = c.parse_time(hhmm)
+        app.job_queue.run_daily(firsat_job, datetime.time(h, m, tzinfo=TZ), name="firsat", data=scope)
+
+
+FIRSAT_USAGE = ("Kullanım:\n/firsat — BIST + kripto tara\n/firsat bist · /firsat kripto\n"
+                "/firsat otomatik 18:30 [bist|kripto|hepsi] — her gün otomatik tara\n/firsat kapat")
+
+
+async def firsat(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not is_owner(update):
+        return
+    args = [a.lower() for a in (ctx.args or [])]
+    try:
+        if args and args[0] in ("kapat", "iptal"):
+            store.set("auto_scan", None)
+            schedule_scan(ctx.application, None)
+            await update.message.reply_text("Otomatik tarama kapatıldı.")
+            return
+        if args and args[0] == "otomatik":
+            if len(args) < 2:
+                raise c.UserError(FIRSAT_USAGE)
+            h, m = c.parse_time(args[1])
+            scope = args[2] if len(args) > 2 else "hepsi"
+            if scope not in scanner.SCOPES:
+                raise c.UserError(FIRSAT_USAGE)
+            setting = f"{h:02d}:{m:02d}|{scope}"
+            store.set("auto_scan", setting)
+            schedule_scan(ctx.application, setting)
+            await update.message.reply_text(
+                f"⏰ Her gün {h:02d}:{m:02d}'de ({scope}) otomatik tarama yapılacak.\n"
+                "Yeni çıkan fırsatlar 🆕 ile işaretlenir.")
+            return
+        scope = args[0] if args else "hepsi"
+        if scope not in scanner.SCOPES:
+            raise c.UserError(FIRSAT_USAGE)
+    except c.UserError as e:
+        await update.message.reply_text(f"⚠️ {e}")
+        return
+    await update.message.reply_text("⏳ Taranıyor, 20-40 saniye sürebilir...")
+    await ctx.bot.send_chat_action(update.effective_chat.id, ChatAction.TYPING)
+    try:
+        text = await asyncio.to_thread(scanner.run_scan, store, data, scope)
+    except Exception:
+        log.exception("Tarama hatası")
+        text = "❌ Tarama başarısız oldu, bot penceresindeki loga bak."
+    await update.message.reply_text(text)
+
+
 def photo_handler(report_fn, usage, caption):
     """Grafik + metin gönderen komutlar (/check, /alim)."""
     async def run(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -146,6 +211,7 @@ def main():
     app.add_handler(CommandHandler(["yardim", "help"], yardim))
     app.add_handler(CommandHandler("ozet", ozet))
     app.add_handler(CommandHandler(["check", "analiz"], photo_handler(c.check_report, "/check THYAO", "son 180 gün")))
+    app.add_handler(CommandHandler("firsat", firsat))
     app.add_handler(CommandHandler("alim", photo_handler(c.alim_report, "/alim THYAO", "destek/direnç ve kurulum")))
     for name, fn in {"alarm": c.cmd_alarm, "degisim": c.cmd_degisim, "rsi": c.cmd_rsi,
                      "kesisim": c.cmd_kesisim, "liste": c.cmd_liste, "sil": c.cmd_sil,
@@ -157,6 +223,7 @@ def main():
     else:
         app.job_queue.run_repeating(check_job, interval=CHECK_SECONDS, first=5, name="kontrol")
         schedule_summary(app, store.get("summary_time"))
+        schedule_scan(app, store.get("auto_scan"))
         log.info("Alarm kontrolü her %s sn'de bir çalışacak.", CHECK_SECONDS)
 
     log.info("Bot çalışıyor. Durdurmak için Ctrl+C.")

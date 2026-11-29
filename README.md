@@ -32,6 +32,8 @@ Bot sadece `TELEGRAM_OWNER_ID`'deki hesaba cevap verir, başkalarını yok sayar
 | `/gostergeler` | `/kosul`'da kullanılabilecek göstergeler |
 | `/check THYAO` | Grafik + tüm göstergelerin özeti (en fazla 3 sembol) |
 | `/alim THYAO` | Alım kurulumu kontrol listesi + destek/direnç grafiği |
+| `/firsat` · `/firsat bist` · `/firsat kripto` | ~77 BIST hissesi + en hacimli 40 coin + takip listesini tarar, `/alim` şartlarına uyanları listeler |
+| `/firsat otomatik 18:30 [bist\|kripto\|hepsi]` · `/firsat kapat` | Her gün belirtilen saatte otomatik tarama (yeni fırsatlar 🆕) |
 | `/tara` veya `/tara BTC THYAO` | Takip listesinde (veya yazılanlarda) alıma uygun olanları bulur |
 | `/backtest THYAO` | `/alim` stratejisinin geçmiş performansı |
 | `/backtest THYAO rsi<30 fiyat>ma200` | Koşulların geçmişte oluştuğunda sonrasında ne olduğu |
@@ -96,6 +98,15 @@ kaç kez dönüldüğünü gösterir; çok temaslı seviyeler daha güçlü kabu
 
 **Backtest:** canlı `/alim` ile birebir aynı kod çalışır, ileriye bakmaz (testle doğrulanır).
 Giriş sinyal gününün kapanışında, çıkış stop / hedef / 40 gün. Komisyon dahil değildir.
+
+## Tarama evreni
+
+BIST listesi `scanner.py` başındaki `BIST_UNIVERSE`'te (istediğin hisseyi ekle/çıkar).
+Kripto tarafı her taramada Binance'te son 24 saatin en hacimli 40 USDT paritesidir
+(stablecoin'ler hariç). Takip listen (`/takip`) her zaman taramaya dahildir.
+
+Otomatik tarama için öneri: BIST kapanışından (18:00) ve 15 dk gecikmeden sonra **18:30**.
+Kripto günlük mumu Türkiye saatiyle **03:00**'te kapanır.
 
 ## Bilmen gerekenler
 - Bot **sadece bilgisayar açıkken** çalışır. Windows'un uyku moduna girmesini
