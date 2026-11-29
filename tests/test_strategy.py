@@ -110,3 +110,10 @@ def test_scanner_new_flag_logic():
     text = scanner.format_scan([("bist", "AAA.IS", st)], 0, "bist", previous=set())
     assert "AAA 100.00₺ · stop %-5.3 · hedef %+15.0 · R/R 1:3.0 🆕" in text
     assert "🆕" not in scanner.format_scan([("bist", "AAA.IS", st)], 0, "bist", previous={"AAA.IS"})
+
+
+def test_zero_volume_does_not_crash():
+    c = make_candles(wavy_uptrend(500), vol=0.0)   # işlemi durdurulmuş hisse
+    st = strategy.evaluate(c)
+    assert st.verdict in strategy.LABELS
+    backtest.simulate(c)

@@ -132,6 +132,8 @@ def setup_at(P: Prepared, i: int) -> Setup:
     add("Destekten tepki mumu", bounce,
         "Mum desteğe değip yeşil kapattı" if bounce else "Yok", False)
     va = P.vavg[i - 1]
+    if not va:  # hacim verisi yok veya işlem durdurulmuş (ortalama 0)
+        va = None
     green_vol = va is not None and c["c"][i] > c["o"][i] and c["v"][i] >= va
     add("Hacimli yeşil mum", green_vol,
         "-" if va is None else f"Hacim ortalamanın {c['v'][i] / va:.1f} katı, mum {'yeşil' if c['c'][i] > c['o'][i] else 'kırmızı'}",
