@@ -199,3 +199,48 @@ def volume_ratio(volume, n=20):
         return None
     avg = sum(volume[-n - 2:-2]) / n
     return volume[-2] / avg if avg else None
+
+
+# ---------------- seri versiyonlar (backtest için, ileriye bakmaz) ----------------
+def _roll_mean(xs, n):
+    out = [None] * len(xs)
+    for i in range(n - 1, len(xs)):
+        w = xs[i - n + 1:i + 1]
+        if all(x is not None for x in w):
+            out[i] = sum(w) / n
+    return out
+
+
+def atr_series(high, low, close, n=14):
+    """Wilder ATR: ortalama gerçek aralık (oynaklık ölçüsü)."""
+    out = [None] * len(close)
+    if len(close) < n + 1:
+        return out
+    tr = [None] + [max(high[i] - low[i], abs(high[i] - close[i - 1]), abs(low[i] - close[i - 1]))
+                   for i in range(1, len(close))]
+    a = sum(tr[1:n + 1]) / n
+    out[n] = a
+    for i in range(n + 1, len(close)):
+        a = (a * (n - 1) + tr[i]) / n
+        out[i] = a
+    return out
+
+
+def stoch_series(high, low, close, k=14, smooth=3, d=3):
+    raw = [None] * len(close)
+    for i in range(k - 1, len(close)):
+        hh, ll = max(high[i - k + 1:i + 1]), min(low[i - k + 1:i + 1])
+        raw[i] = 50.0 if hh == ll else 100 * (close[i] - ll) / (hh - ll)
+    ks = _roll_mean(raw, smooth)
+    return ks, _roll_mean(ks, d)
+
+
+def pivots(high, low, k=5):
+    """Salınım tepe/dipleri: (indeks, 'H'/'L', fiyat). j noktası ancak j+k'da kesinleşir."""
+    out = []
+    for j in range(k, len(high) - k):
+        if high[j] == max(high[j - k:j + k + 1]):
+            out.append((j, "H", high[j]))
+        if low[j] == min(low[j - k:j + k + 1]):
+            out.append((j, "L", low[j]))
+    return out

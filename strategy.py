@@ -1,0 +1,190 @@
+"""Destek/direnç tespiti ve 'trendde desteğe geri çekilme' alım kurulumu.
+
+Tüm hesaplar i. muma kadar olan veriyi kullanır (ileriye bakmaz), böylece
+canlı /alim ve /backtest birebir aynı kuralları çalıştırır."""
+from dataclasses import dataclass, field
+
+from data import fmt
+from indicators import atr_series, macd_series, pivots, rsi_series, sma_series, stoch_series
+
+PIVOT_K = 5          # tepe/dip için iki yanda bakılan mum sayısı
+SR_LOOKBACK = 250    # destek/direnç için geriye bakılan mum (~1 yıl)
+WARMUP = 200         # MA200 için gereken minimum mum
+
+# ---- kurallar (değiştirmek istersen burası) ----
+MAX_SUPPORT_DIST_ATR = 1.5   # fiyat desteğe en fazla 1.5 ATR uzaklıkta olmalı
+MAX_RSI = 55                 # RSI bu değerin altında olmalı (aşırı ısınmamış)
+MIN_RR = 2.0                 # risk/getiri en az 1:2
+STOP_BUFFER_ATR = 0.5        # stop = destek - 0.5 ATR
+MIN_TOUCHES = 1              # alım şartında kullanılacak desteğin en az temas sayısı
+
+
+class Prepared:
+    """Göstergeleri tüm seri için bir kez hesaplar (hepsi nedenseldir: i. değer sadece <=i kullanır)."""
+    def __init__(self, c):
+        self.c = c
+        h, l, cl, v = c["h"], c["l"], c["c"], c["v"]
+        self.ma50, self.ma200 = sma_series(cl, 50), sma_series(cl, 200)
+        self.rsi = rsi_series(cl)
+        self.atr = atr_series(h, l, cl)
+        self.k, self.d = stoch_series(h, l, cl)
+        self.hist = macd_series(cl)[2]
+        self.vavg = sma_series(v, 20)
+        self.piv = pivots(h, l, PIVOT_K)
+
+
+def levels_at(P: Prepared, i: int):
+    """i. mumdaki (destekler, dirençler) listeleri; en yakın önce.
+    Her seviye: {'price', 'touches'}. Yakın tepe/dipler tek seviyede birleştirilir."""
+    atr, price = P.atr[i], P.c["c"][i]
+    if atr is None:
+        return [], []
+    pts = sorted(p for j, _, p in P.piv if i - SR_LOOKBACK <= j and j + PIVOT_K <= i)
+    tol = max(0.6 * atr, price * 0.005)
+    clusters = []
+    for p in pts:  # sıralı noktalar; kümenin ortalamasına yakınsa aynı seviye (zincirleme yayılmayı önler)
+        if clusters and p - sum(clusters[-1]) / len(clusters[-1]) <= tol:
+            clusters[-1].append(p)
+        else:
+            clusters.append([p])
+    levels = [{"price": sum(g) / len(g), "touches": len(g)} for g in clusters]
+    sup = sorted((x for x in levels if x["price"] < price), key=lambda x: -x["price"])
+    res = sorted((x for x in levels if x["price"] >= price), key=lambda x: x["price"])
+    return sup, res
+
+
+@dataclass
+class Check:
+    name: str
+    ok: bool
+    detail: str
+    required: bool
+
+
+@dataclass
+class Setup:
+    verdict: str                     # uygun | teyit | izle | yok | veri
+    price: float = 0.0
+    checks: list = field(default_factory=list)
+    supports: list = field(default_factory=list)
+    resistances: list = field(default_factory=list)
+    stop: float | None = None
+    target: float | None = None
+    rr: float | None = None
+
+
+LABELS = {
+    "uygun": "✅ ALIMA UYGUN (kurallara göre)",
+    "teyit": "🟡 KURULUM HAZIR · dönüş teyidi bekleniyor",
+    "izle": "🟠 İZLEMEDE · 1 ana şart eksik",
+    "yok": "❌ ALIMA UYGUN DEĞİL",
+    "veri": "❔ Yeterli veri yok (en az ~210 günlük geçmiş gerekir)",
+}
+
+
+def setup_at(P: Prepared, i: int) -> Setup:
+    c = P.c
+    price = c["c"][i]
+    ma50, ma200, r, atr = P.ma50[i], P.ma200[i], P.rsi[i], P.atr[i]
+    if i < WARMUP or None in (ma50, ma200, r, atr) or i < 1:
+        return Setup("veri", price)
+    sup, res = levels_at(P, i)
+    key = next((x for x in sup if x["touches"] >= MIN_TOUCHES), None)
+    s = key["price"] if key else None
+    stop = s - STOP_BUFFER_ATR * atr if s is not None else None
+    target = next((x["price"] for x in res if x["price"] > price + 0.5 * atr), None)
+    checks = []
+
+    def add(name, ok, detail, required):
+        checks.append(Check(name, bool(ok), detail, required))
+
+    # ---------- ana şartlar ----------
+    add("Uzun vadeli trend yukarı", price > ma200,
+        f"Fiyat {fmt(price)} {'>' if price > ma200 else '<'} MA200 {fmt(ma200)}", True)
+    add("Orta vadeli trend sağlam", ma50 > ma200,
+        f"MA50 {fmt(ma50)} {'>' if ma50 > ma200 else '<'} MA200 {fmt(ma200)}", True)
+    if s is None:
+        add("Fiyat desteğe yakın", False, "Altta tespit edilen destek yok", True)
+    else:
+        dist = (price - s) / atr
+        add("Fiyat desteğe yakın", dist <= MAX_SUPPORT_DIST_ATR,
+            f"Destek {fmt(s)} ({key['touches']} temas) · %{(price / s - 1) * 100:.1f} yukarıda "
+            f"({dist:.1f} ATR, sınır {MAX_SUPPORT_DIST_ATR})", True)
+    add("Aşırı ısınmamış (geri çekilmiş)", r <= MAX_RSI, f"RSI {r:.1f} (sınır ≤{MAX_RSI})", True)
+    rr = None
+    if stop is None or stop >= price:
+        add(f"Risk/getiri ≥ 1:{MIN_RR:g}", False, "Stop seviyesi hesaplanamadı", True)
+    elif target is None:
+        add(f"Risk/getiri ≥ 1:{MIN_RR:g}", True, "Üstte direnç yok (zirve bölgesi), hedef açık", True)
+    else:
+        rr = (target - price) / (price - stop)
+        add(f"Risk/getiri ≥ 1:{MIN_RR:g}", rr >= MIN_RR,
+            f"Hedef (ilk direnç) {fmt(target)}, stop {fmt(stop)} → 1:{rr:.1f}", True)
+
+    # ---------- teyit şartları ----------
+    k, d = P.k[i], P.d[i]
+    add("Stochastic dipten dönüyor", k is not None and d is not None and k > d and k < 50,
+        "-" if k is None or d is None else f"%K {k:.0f} {'>' if k > d else '<'} %D {d:.0f}", False)
+    h0, h1 = P.hist[i], P.hist[i - 1]
+    add("MACD histogramı yükseliyor", h0 is not None and h1 is not None and h0 > h1,
+        "-" if h0 is None or h1 is None else f"{h1:+.3g} → {h0:+.3g}", False)
+    bounce = s is not None and c["l"][i] <= s + 0.3 * atr and c["c"][i] > c["o"][i]
+    add("Destekten tepki mumu", bounce,
+        "Mum desteğe değip yeşil kapattı" if bounce else "Yok", False)
+    va = P.vavg[i - 1]
+    green_vol = va is not None and c["c"][i] > c["o"][i] and c["v"][i] >= va
+    add("Hacimli yeşil mum", green_vol,
+        "-" if va is None else f"Hacim ortalamanın {c['v'][i] / va:.1f} katı, mum {'yeşil' if c['c'][i] > c['o'][i] else 'kırmızı'}",
+        False)
+
+    req = [x for x in checks if x.required]
+    conf = [x for x in checks if not x.required]
+    n_req = sum(x.ok for x in req)
+    if n_req == len(req):
+        verdict = "uygun" if any(x.ok for x in conf) else "teyit"
+    elif n_req == len(req) - 1:
+        verdict = "izle"
+    else:
+        verdict = "yok"
+    return Setup(verdict, price, checks, sup, res, stop, target, rr)
+
+
+def evaluate(c) -> Setup:
+    """Son mum için kurulum."""
+    if len(c["c"]) <= WARMUP:
+        return Setup("veri", c["c"][-1] if c["c"] else 0.0)
+    return setup_at(Prepared(c), len(c["c"]) - 1)
+
+
+def levels(c, n=3):
+    """Son mum için en yakın n destek ve direnç."""
+    if len(c["c"]) < 30:
+        return [], []
+    sup, res = levels_at(Prepared(c), len(c["c"]) - 1)
+    return sup[:n], res[:n]
+
+
+def format_setup(name, u, st: Setup, live_price=None) -> str:
+    out = [f"🎯 {name} · alım kurulumu analizi (günlük)", "", LABELS[st.verdict]]
+    if st.verdict == "veri":
+        return "\n".join(out)
+    req = [x for x in st.checks if x.required]
+    conf = [x for x in st.checks if not x.required]
+    out += ["", f"Ana şartlar ({sum(x.ok for x in req)}/{len(req)}, hepsi gerekli)"]
+    out += [f"{'✅' if x.ok else '❌'} {x.name}\n     {x.detail}" for x in req]
+    out += ["", f"Teyit ({sum(x.ok for x in conf)}/{len(conf)}, en az 1 gerekli)"]
+    out += [f"{'✅' if x.ok else '▫️'} {x.name} · {x.detail}" for x in conf]
+    out += ["", "🧱 Seviyeler"]
+    out += [f"Direnç: {fmt(x['price'])}{u} ({x['touches']} temas)" for x in reversed(st.resistances[:3])]
+    out.append(f"➡️ Fiyat: {fmt(live_price or st.price)}{u}")
+    out += [f"Destek: {fmt(x['price'])}{u} ({x['touches']} temas)" for x in st.supports[:3]]
+    if st.verdict in ("uygun", "teyit") and st.stop:
+        risk = (st.price / st.stop - 1) * 100
+        plan = f"Kurallara göre: stop {fmt(st.stop)}{u} (%-{risk:.1f})"
+        if st.target:
+            plan += f" · hedef {fmt(st.target)}{u} (%+{(st.target / st.price - 1) * 100:.1f}) · R/R 1:{st.rr:.1f}"
+        out += ["", "📐 " + plan]
+    out += ["", "ℹ️ Günlük mumlarla hesaplanır; gün kapanana kadar sonuç değişebilir. "
+                "Geçmiş performans için /backtest kullan.",
+            "⚠️ Kural tabanlı bir kontrol listesidir, yatırım tavsiyesi değildir."]
+    return "\n".join(out)

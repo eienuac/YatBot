@@ -31,6 +31,10 @@ Bot sadece `TELEGRAM_OWNER_ID`'deki hesaba cevap verir, başkalarını yok sayar
 | `/kosul BTC rsi<30 fiyat>ma200` | Kombine alarm: koşulların **hepsi** sağlanınca bildirir |
 | `/gostergeler` | `/kosul`'da kullanılabilecek göstergeler |
 | `/check THYAO` | Grafik + tüm göstergelerin özeti (en fazla 3 sembol) |
+| `/alim THYAO` | Alım kurulumu kontrol listesi + destek/direnç grafiği |
+| `/tara` veya `/tara BTC THYAO` | Takip listesinde (veya yazılanlarda) alıma uygun olanları bulur |
+| `/backtest THYAO` | `/alim` stratejisinin geçmiş performansı |
+| `/backtest THYAO rsi<30 fiyat>ma200` | Koşulların geçmişte oluştuğunda sonrasında ne olduğu |
 | `/liste`, `/sil 3`, `/sil hepsi` | Alarm yönetimi |
 | `/fiyat BTC THYAO` | Anlık fiyat + günlük değişim |
 | `/takip BTC THYAO`, `/cikar BTC` | Günlük özet listesi |
@@ -71,6 +75,28 @@ Biçim: `gösterge<değer@zaman` veya `gösterge>gösterge@zaman`. Zaman yazılm
 ADX yüksekken trend göstergeleri, düşükken osilatörler (RSI/Stoch/Bollinger) daha anlamlıdır.
 Hiçbir göstergesi tek başına "al/sat" sinyali değildir.
 
+## `/alim` stratejisi: trendde desteğe geri çekilme
+
+**Ana şartlar (hepsi gerekli):**
+1. Fiyat > MA200 (uzun vadeli trend yukarı)
+2. MA50 > MA200 (trend sağlam)
+3. Fiyat en yakın desteğe en fazla 1.5 ATR uzaklıkta
+4. RSI(14) ≤ 55 (aşırı ısınmamış)
+5. Risk/getiri ≥ 1:2 (hedef = ilk direnç, stop = destek − 0.5 ATR)
+
+**Teyit (en az biri):** Stochastic dipten dönüş · MACD histogramı yükseliyor ·
+destekten tepki mumu · hacimli yeşil mum
+
+Sonuç: ✅ uygun · 🟡 teyit bekliyor · 🟠 1 ana şart eksik · ❌ uygun değil.
+Eşikler `strategy.py` başında değiştirilebilir.
+
+**Destek/direnç:** son ~1 yılın salınım tepe ve dipleri (iki yanında 5 mum) bulunur,
+birbirine yakın olanlar (0.6 ATR) tek seviyede birleştirilir. "Temas" sayısı o seviyeye
+kaç kez dönüldüğünü gösterir; çok temaslı seviyeler daha güçlü kabul edilir.
+
+**Backtest:** canlı `/alim` ile birebir aynı kod çalışır, ileriye bakmaz (testle doğrulanır).
+Giriş sinyal gününün kapanışında, çıkış stop / hedef / 40 gün. Komisyon dahil değildir.
+
 ## Bilmen gerekenler
 - Bot **sadece bilgisayar açıkken** çalışır. Windows'un uyku moduna girmesini
   engelle: Ayarlar → Sistem → Güç → "Uyku" = Hiçbir zaman (prize takılıyken).
@@ -83,5 +109,7 @@ Hiçbir göstergesi tek başına "al/sat" sinyali değildir.
 - `engine.py` — alarm değerlendirme
 - `indicators.py` — RSI, MA/EMA, MACD, Bollinger, Stochastic, ADX, hacim
 - `analysis.py` — `/check` raporu, grafik, `/kosul` koşulları
+- `strategy.py` — destek/direnç ve `/alim` kuralları
+- `backtest.py` — geçmiş veride test
 - `data.py` — Binance / Yahoo veri kaynakları
 - `storage.py` — SQLite

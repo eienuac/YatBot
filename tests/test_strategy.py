@@ -1,0 +1,88 @@
+import math
+
+import pytest
+
+import backtest
+import strategy
+from analysis import parse_conditions
+
+
+def make_candles(closes, vol=1000.0):
+    n = len(closes)
+    return {"t": [86400.0 * i for i in range(n)], "o": [closes[0]] + closes[:-1],
+            "h": [x * 1.01 for x in closes], "l": [x * 0.99 for x in closes],
+            "c": list(closes), "v": [vol] * n}
+
+
+def wavy_uptrend(n=500, seed=0):
+    """Dalgalı yükselen trend: düzenli tepe ve dipler oluşturur."""
+    return [100 + 0.15 * i + 8 * math.sin(i / 6 + seed) + 3 * math.sin(i / 2.3) for i in range(n)]
+
+
+def test_levels_cluster_pivots():
+    # 100 ile 120 arasında gidip gelen yatay piyasa: destek ~100, direnç ~120
+    closes = [110 + 10 * math.sin(i / 4) for i in range(300)]
+    c = make_candles(closes)
+    c["c"][-1] = 110.0
+    sup, res = strategy.levels(c)
+    assert sup and res
+    assert abs(sup[0]["price"] - 99) < 3 and sup[0]["touches"] >= 3
+    assert abs(res[0]["price"] - 121) < 3 and res[0]["touches"] >= 3
+
+
+def test_setup_structure_and_verdicts():
+    c = make_candles(wavy_uptrend())
+    st = strategy.evaluate(c)
+    assert st.verdict in strategy.LABELS
+    assert len([x for x in st.checks if x.required]) == 5
+    assert len([x for x in st.checks if not x.required]) == 4
+    text = strategy.format_setup("TEST", "₺", st)
+    assert "Ana şartlar" in text and "yatırım tavsiyesi" in text
+    # düşüş trendinde asla "uygun" olmamalı
+    down = make_candles([400 - 0.5 * i + 5 * math.sin(i / 5) for i in range(500)])
+    st = strategy.evaluate(down)
+    assert st.verdict in ("yok", "izle")
+    assert not st.checks[0].ok                      # fiyat MA200 altında
+    assert strategy.evaluate(make_candles([100.0] * 50)).verdict == "veri"
+
+
+def test_no_lookahead():
+    """i. günün kararı, sonraki günler eklense de değişmemeli."""
+    c = make_candles(wavy_uptrend(450))
+    full = strategy.Prepared(c)
+    for i in (220, 260, 300, 350, 400, 440):
+        cut = {k: v[:i + 1] for k, v in c.items()}
+        a, b = strategy.setup_at(full, i), strategy.setup_at(strategy.Prepared(cut), i)
+        assert a.verdict == b.verdict
+        assert [x.ok for x in a.checks] == [x.ok for x in b.checks]
+        assert a.stop == b.stop and a.target == b.target
+
+
+def test_backtest_strategy_runs():
+    c = make_candles(wavy_uptrend(600))
+    trades = backtest.simulate(c)
+    for t in trades:
+        assert t["j"] > t["i"] and t["reason"] in ("stop", "hedef", "süre", "açık")
+    for a, b in zip(trades, trades[1:]):
+        assert b["i"] > a["j"]                      # üst üste binen işlem yok
+    text = backtest.strategy_report("TEST", c)
+    assert "backtest" in text and "Al-ve-tut" in text or "hiç" in text
+    assert "yeterli geçmiş yok" in backtest.strategy_report("X", make_candles([1.0] * 100))
+
+
+def test_backtest_stop_logic():
+    """Girişten sonra fiyat çökerse işlem stop ile kapanmalı, kayıp ~-1R olmalı."""
+    c = make_candles(wavy_uptrend(600))
+    for t in backtest.simulate(c):
+        if t["reason"] == "stop":
+            assert t["r"] <= -0.99
+        if t["reason"] == "hedef":
+            assert t["ret"] > 0
+
+
+def test_backtest_conditions():
+    c = make_candles(wavy_uptrend(500))
+    text = backtest.conditions_report("TEST", c, parse_conditions(["rsi<40"]))
+    assert "20 gün sonra" in text and "rastgele gün" in text
+    text = backtest.conditions_report("TEST", c, parse_conditions(["rsi<1"]))
+    assert "hiç oluşmadı" in text

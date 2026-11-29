@@ -108,27 +108,34 @@ async def ozet(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(text)
 
 
-async def check(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    if not is_owner(update):
+def photo_handler(report_fn, usage, caption):
+    """Grafik + metin gönderen komutlar (/check, /alim)."""
+    async def run(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        if not is_owner(update):
+            return
+        args = ctx.args or []
+        if not args:
+            await update.message.reply_text(f"Kullanım: {usage}  (en fazla 3 sembol)")
+            return
+        for sym in args[:3]:
+            await send_report(update, ctx, report_fn, sym, caption)
+    return run
+
+
+async def send_report(update, ctx, report_fn, sym, caption):
+    await ctx.bot.send_chat_action(update.effective_chat.id, ChatAction.UPLOAD_PHOTO)
+    try:
+        text, png, name = await asyncio.to_thread(report_fn, data, sym)
+    except c.UserError as e:
+        await update.message.reply_text(f"⚠️ {e}")
         return
-    args = ctx.args or []
-    if not args:
-        await update.message.reply_text("Kullanım: /check THYAO  (en fazla 3 sembol)")
+    except Exception:
+        log.exception("rapor hatası")
+        await update.message.reply_text(f"❌ {sym} analiz edilemedi, loga bak.")
         return
-    for sym in args[:3]:
-        await ctx.bot.send_chat_action(update.effective_chat.id, ChatAction.UPLOAD_PHOTO)
-        try:
-            text, png, name = await asyncio.to_thread(c.check_report, data, sym)
-        except c.UserError as e:
-            await update.message.reply_text(f"⚠️ {e}")
-            continue
-        except Exception:
-            log.exception("check hatası")
-            await update.message.reply_text(f"❌ {sym} analiz edilemedi, loga bak.")
-            continue
-        if png:
-            await update.message.reply_photo(png, caption=f"{name} · son 180 gün")
-        await update.message.reply_text(text)
+    if png:
+        await update.message.reply_photo(png, caption=f"{name} · {caption}")
+    await update.message.reply_text(text)
 
 
 def main():
@@ -138,10 +145,11 @@ def main():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler(["yardim", "help"], yardim))
     app.add_handler(CommandHandler("ozet", ozet))
-    app.add_handler(CommandHandler(["check", "analiz"], check))
+    app.add_handler(CommandHandler(["check", "analiz"], photo_handler(c.check_report, "/check THYAO", "son 180 gün")))
+    app.add_handler(CommandHandler("alim", photo_handler(c.alim_report, "/alim THYAO", "destek/direnç ve kurulum")))
     for name, fn in {"alarm": c.cmd_alarm, "degisim": c.cmd_degisim, "rsi": c.cmd_rsi,
                      "kesisim": c.cmd_kesisim, "liste": c.cmd_liste, "sil": c.cmd_sil,
-                     "fiyat": c.cmd_fiyat, "kosul": c.cmd_kosul, "gostergeler": c.cmd_gostergeler, "takip": c.cmd_takip, "cikar": c.cmd_cikar}.items():
+                     "fiyat": c.cmd_fiyat, "kosul": c.cmd_kosul, "tara": c.cmd_tara, "backtest": c.cmd_backtest, "gostergeler": c.cmd_gostergeler, "takip": c.cmd_takip, "cikar": c.cmd_cikar}.items():
         app.add_handler(CommandHandler(name, handler(fn)))
 
     if OWNER is None:

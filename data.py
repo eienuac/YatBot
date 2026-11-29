@@ -38,7 +38,7 @@ class MarketData:
 
     # ---------- Yahoo ----------
     @staticmethod
-    def _yahoo_candles(symbol, interval):
+    def _yahoo_candles(symbol, interval, period=None):
         import yfinance as yf
         if interval == "4h":  # Yahoo'da 4 saatlik mum yok, 1 saatlikten üret
             df = yf.Ticker(symbol).history(period="180d", interval="1h")
@@ -46,7 +46,7 @@ class MarketData:
                 df = df.resample("4h").agg({"Open": "first", "High": "max", "Low": "min",
                                             "Close": "last", "Volume": "sum"})
         else:
-            df = yf.Ticker(symbol).history(period=YAHOO_PERIOD[interval], interval=interval)
+            df = yf.Ticker(symbol).history(period=period or YAHOO_PERIOD[interval], interval=interval)
         if df.empty:
             return empty_candles()
         df = df.dropna(subset=["Close"])
@@ -84,7 +84,8 @@ class MarketData:
             return {"t": [r[0] / 1000 for r in rows], "o": [float(r[1]) for r in rows],
                     "h": [float(r[2]) for r in rows], "l": [float(r[3]) for r in rows],
                     "c": [float(r[4]) for r in rows], "v": [float(r[5]) for r in rows]}
-        return tail(self._yahoo_candles(symbol, interval), limit)
+        period = "5y" if interval == "1d" and limit > 500 else None  # backtest için uzun geçmiş
+        return tail(self._yahoo_candles(symbol, interval, period), limit)
 
     def closes(self, market, symbol, interval, limit) -> list[float]:
         return self.candles(market, symbol, interval, limit)["c"]

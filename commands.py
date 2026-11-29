@@ -2,6 +2,8 @@
 import re
 
 import analysis
+import backtest
+import strategy
 from data import INTERVALS, CycleCache, display, fmt, unit
 from engine import CHANGE_WINDOWS, describe
 from storage import Alert, Store
@@ -27,6 +29,10 @@ HELP = """📋 Komutlar
 
 🔍 Analiz
 /check THYAO — grafik + tüm göstergelerin özeti
+/alim THYAO — alım kurulumu kontrolü (trend + destek + RSI + R/R)
+/tara — takip listesinde alıma uygun olanları bul
+/backtest THYAO — /alim stratejisinin geçmiş performansı
+/backtest THYAO rsi<30 fiyat>ma200 — koşulların geçmiş performansı
 
 📊 Takip ve özet
 /fiyat BTC — anlık fiyat
@@ -241,3 +247,55 @@ def check_report(data, text):
     body, d1 = analysis.report(data, market, symbol)
     png = analysis.chart(d1, f"{display(symbol)} · günlük") if len(d1["c"]) >= 30 else None
     return body, png, display(symbol)
+
+
+# ---------------- /alim, /tara ----------------
+def alim_report(data, text):
+    market, symbol = _resolve(data, text)
+    d1 = data.candles(market, symbol, "1d", analysis.LOOKBACK)
+    st = strategy.evaluate(d1)
+    name, u = display(symbol), unit(market, symbol)
+    body = strategy.format_setup(name, u, st, data.price(market, symbol))
+    if market == "bist":
+        body += "\nℹ️ BIST verisi ~15 dk gecikmeli."
+    marks = {"Stop": st.stop, "Hedef": st.target} if st.verdict in ("uygun", "teyit") else None
+    png = analysis.chart(d1, f"{name} · {strategy.LABELS[st.verdict].split(' ', 1)[1]}", marks=marks) if len(d1["c"]) >= 30 else None
+    return body, png, name
+
+
+def cmd_tara(store, data, args):
+    targets = [_resolve(data, a) for a in args[:15]] if args else store.watchlist()
+    if not targets:
+        raise UserError("Takip listen boş. /takip BTC THYAO ile ekle veya /tara BTC THYAO yaz.")
+    order = ["uygun", "teyit", "izle", "yok", "veri"]
+    rows = []
+    for market, symbol in targets:
+        try:
+            st = strategy.evaluate(data.candles(market, symbol, "1d", analysis.LOOKBACK))
+        except Exception:
+            rows.append((len(order), f"⚠️ {display(symbol)}: veri alınamadı"))
+            continue
+        missing = [x.name for x in st.checks if x.required and not x.ok]
+        extra = f" · eksik: {', '.join(missing)}" if missing and st.verdict != "veri" else ""
+        rows.append((order.index(st.verdict), f"{strategy.LABELS[st.verdict].split(' ')[0]} {display(symbol)}{extra}"))
+    rows.sort(key=lambda r: r[0])
+    return ("🔎 Alım kurulumu taraması (günlük)\n" + "\n".join(r[1] for r in rows) +
+            "\n\n✅ uygun · 🟡 teyit bekliyor · 🟠 1 şart eksik · ❌ uygun değil"
+            "\nDetay için /alim SEMBOL. ⚠️ Yatırım tavsiyesi değildir.")
+
+
+# ---------------- /backtest ----------------
+def cmd_backtest(store, data, args):
+    _need(args, 1, "/backtest THYAO  veya  /backtest THYAO rsi<30 fiyat>ma200")
+    market, symbol = _resolve(data, args[0])
+    c = data.candles(market, symbol, "1d", 1000)  # kripto ~2.7 yıl, BIST ~5 yıl
+    name = display(symbol)
+    if len(args) == 1:
+        return backtest.strategy_report(name, c)
+    try:
+        conds = analysis.parse_conditions(args[1:])
+    except analysis.ConditionError as e:
+        raise UserError(str(e))
+    if any(x["i"] != "1d" for x in conds):
+        raise UserError("Backtest sadece günlük (1d) koşullarla çalışır, @4h gibi zaman yazma.")
+    return backtest.conditions_report(name, c, conds)

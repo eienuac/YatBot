@@ -3,6 +3,7 @@ import io
 import re
 from datetime import datetime
 
+import strategy
 from data import CycleCache, display, fmt, unit
 from indicators import (adx, bb_width_series, bollinger, bollinger_series, ema_series, last_cross,
                         macd, macd_series, pct_change, rsi, rsi_series, sma, sma_series, stochastic,
@@ -109,6 +110,20 @@ def value(name, c):
     raise ConditionError(f"Bilinmeyen gösterge: {name}")
 
 
+def _compare(lv, op, rv):
+    return {"<": lv < rv, "<=": lv <= rv, ">": lv > rv, ">=": lv >= rv}[op]
+
+
+def conditions_met(candles, conds):
+    """Tek bir mum serisi üzerinde tüm koşullar sağlanıyor mu (backtest için, hepsi aynı zaman diliminde)."""
+    for c in conds:
+        lv = value(c["l"], candles)
+        rv = c["r"] if isinstance(c["r"], float) else value(c["r"], candles)
+        if lv is None or rv is None or not _compare(lv, c["op"], rv):
+            return False
+    return True
+
+
 def eval_conditions(data, market, symbol, conds):
     """[(koşul, sol değer, sağ değer, sağlandı mı)] döner. Veri yetersizse sağlandı=None."""
     out = []
@@ -119,8 +134,7 @@ def eval_conditions(data, market, symbol, conds):
         if lv is None or rv is None:
             out.append((c, lv, rv, None))
             continue
-        met = {"<": lv < rv, "<=": lv <= rv, ">": lv > rv, ">=": lv >= rv}[c["op"]]
-        out.append((c, lv, rv, met))
+        out.append((c, lv, rv, _compare(lv, c["op"], rv)))
     return out
 
 
@@ -250,6 +264,15 @@ def report(data, market, symbol):
             squeeze = True
             out.append("⚡ Bollinger bantları son 6 ayın en dar seviyesinde (sıkışma)")
 
+    # ----- destek / direnç -----
+    sup, res = strategy.levels(d1)
+    if sup or res:
+        out += ["", "🧱 Destek / direnç (son 1 yılın tepe/dipleri)"]
+        out += [f"Direnç: {fmt(x['price'])}{u} (%{(x['price'] / price - 1) * 100:+.1f}, {x['touches']} temas)"
+                for x in reversed(res)]
+        out += [f"Destek: {fmt(x['price'])}{u} (%{(x['price'] / price - 1) * 100:+.1f}, {x['touches']} temas)"
+                for x in sup]
+
     # ----- hacim -----
     vr = volume_ratio(d1["v"])
     if vr is not None:
@@ -298,8 +321,9 @@ def report(data, market, symbol):
 # =====================================================================
 # Grafik
 # =====================================================================
-def chart(d1, title, bars=180) -> bytes:
-    """Günlük grafik PNG'si: fiyat + MA + Bollinger, hacim, RSI, MACD."""
+def chart(d1, title, bars=180, marks=None) -> bytes:
+    """Günlük grafik PNG'si: fiyat + MA + Bollinger + destek/direnç, hacim, RSI, MACD.
+    marks: {'Stop': fiyat, 'Hedef': fiyat} gibi ek yatay çizgiler."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.dates as mdates
@@ -325,6 +349,20 @@ def chart(d1, title, bars=180) -> bytes:
     p.plot(t, closes, color="#1f2933", lw=1.4, label="Fiyat")
     for k, col in ((20, "#e8a33d"), (50, "#2f80ed"), (200, "#c0392b")):
         p.plot(t, clean(mas[k]), color=col, lw=1.0, label=f"MA{k}")
+    lo_vis, hi_vis = min(d1["l"][sl]), max(d1["h"][sl])
+    pad = (hi_vis - lo_vis) * 0.08
+    sup, res = strategy.levels(d1)
+    for lv, col in [(x, "#27ae60") for x in sup] + [(x, "#c0392b") for x in res]:
+        y = lv["price"]
+        if lo_vis - pad <= y <= hi_vis + pad:
+            p.axhline(y, color=col, ls="--", lw=0.9, alpha=0.75)
+            p.text(t[-1], y, f" {fmt(y)} ({lv['touches']})", color=col, fontsize=7.5, va="center")
+    for label, y in (marks or {}).items():
+        if y:
+            col = "#c0392b" if label == "Stop" else "#2f80ed"
+            p.axhline(y, color=col, ls=":", lw=1.4)
+            p.text(t[0], y, f"{label} {fmt(y)} ", color=col, fontsize=8, va="bottom", fontweight="bold")
+    p.set_xlim(t[0], t[-1] + (t[-1] - t[0]) * 0.09)  # sağda seviye etiketlerine yer
     p.set_title(title, fontsize=12, loc="left")
     p.legend(loc="upper left", fontsize=8, ncol=5, frameon=False)
     p.grid(alpha=0.25)

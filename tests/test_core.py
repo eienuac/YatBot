@@ -193,3 +193,23 @@ def test_combo_alert(store):
     d.series[("BTCUSDT", "4h")] = [1.0] * 5
     with pytest.raises(UserError):                    # veri yetersiz
         cmd_kosul(store, d, ["BTC", "rsi<30@4h"])
+
+
+def test_alim_tara_backtest_commands(store):
+    import math
+    from commands import alim_report, cmd_backtest, cmd_tara
+    d = FakeData()
+    wave = [100 + 0.15 * i + 8 * math.sin(i / 6) + 3 * math.sin(i / 2.3) for i in range(500)]
+    d.series[("BTCUSDT", "1d")] = wave
+    d.prices["BTCUSDT"] = wave[-1]
+    text, png, name = alim_report(d, "BTC")
+    assert "Ana şartlar" in text and "Seviyeler" in text and png[:4] == b"\x89PNG"
+    d.series[("THYAO.IS", "1d")] = [300.0] * 50
+    out = cmd_tara(store, d, ["BTC", "THYAO"])
+    assert "BTC" in out and "THYAO" in out and "❔ THYAO" in out
+    with pytest.raises(UserError):
+        cmd_tara(store, d, [])                    # takip listesi boş
+    assert "stratejisi backtest" in cmd_backtest(store, d, ["BTC"])
+    assert "koşul backtest" in cmd_backtest(store, d, ["BTC", "rsi<40"])
+    with pytest.raises(UserError):
+        cmd_backtest(store, d, ["BTC", "rsi<30@4h"])
