@@ -99,14 +99,18 @@ def test_password(client, monkeypatch):
 
 
 def test_sim_api(client):
-    assert client.get("/api/sim").json() == {"exists": False}
+    assert client.get("/api/sim").json() == {"sims": [], "max": 4}
     r = client.post("/api/sim", json={"action": "start", "cash": "50000", "mode": "kisa", "market": "bist"})
     assert r.status_code == 200 and "başladı" in r.json()["message"]
-    s = client.get("/api/sim").json()
-    assert s["exists"] and s["equity"] == 50000 and s["positions"] == []
-    assert client.post("/api/sim", json={"action": "start"}).status_code == 400      # zaten çalışıyor
-    assert client.post("/api/sim", json={"action": "sifirla"}).status_code == 200
-    assert client.get("/api/sim").json() == {"exists": False}
+    r = client.post("/api/sim", json={"action": "start", "cash": "30000", "mode": "uzun", "market": "bist", "name": "orta"})
+    assert r.status_code == 200 and "[orta]" in r.json()["message"]
+    sims = client.get("/api/sim").json()["sims"]
+    assert [x["id"] for x in sims] == ["kisa-bist", "orta"] and sims[0]["equity"] == 50000 and sims[1]["equity"] == 30000
+    assert client.post("/api/sim", json={"action": "sifirla"}).status_code == 400       # hangi simülasyon?
+    assert client.post("/api/sim", json={"action": "durdur", "id": "orta"}).status_code == 200
+    assert [x["active"] for x in client.get("/api/sim").json()["sims"]] == [True, False]
+    assert client.post("/api/sim", json={"action": "sifirla", "id": "kisa-bist"}).status_code == 200
+    assert [x["id"] for x in client.get("/api/sim").json()["sims"]] == ["orta"]
 
 
 def test_analyze_has_short(client):

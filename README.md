@@ -87,9 +87,10 @@ Telegram'da `/` yazınca komut menüsü açılır.
 ### 🧪 Simülasyon (sanal bakiye, otomatik al-sat)
 | Komut | Açıklama |
 |---|---|
-| `/sim baslat 50000 uzun hepsi` | Sanal bakiye · mod `uzun`/`kisa` · piyasa `hepsi`/`bist`/`kripto` |
-| `/sim durum` · `/sim gecmis` | Bakiye, kâr/zarar, açık pozisyonlar, BIST 100/BTC kıyası · kapanan işlemler |
-| `/sim durdur` · `/sim devam` · `/sim sifirla` | Duraklat / sürdür / sil |
+| `/sim baslat 50000 uzun hepsi [ad]` | Sanal bakiye · mod `uzun`/`kisa` · piyasa `hepsi`/`bist`/`kripto`. **En fazla 4 simülasyon aynı anda** (ör. biri uzun, biri kısa vade); ad verilmezse `uzun`, `kisa-bist` gibi otomatik |
+| `/sim` | Bütün simülasyonların karşılaştırmalı özeti |
+| `/sim durum AD` · `/sim gecmis AD` | Bakiye, kâr/zarar, açık pozisyonlar, BIST 100/BTC kıyası · kapanan işlemler (AD yerine sıra no: 1, 2…) |
+| `/sim durdur AD` · `/sim devam AD` · `/sim sifirla AD` | Duraklat / sürdür / sil (`/sim sifirla hepsi` hepsini siler) |
 
 Bot her gün mumlar kapanınca (BIST ~18:30, kripto 03:00) tarar, sinyal verenleri güncel fiyattan **sanal** alır
 (risk %1, en fazla 1/5, en fazla 5 pozisyon, %0.1 komisyon), stopları her dakika kontrol eder, iz süren stopu her gün

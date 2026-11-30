@@ -34,14 +34,82 @@ MARKETS = {"hepsi": ("bist", "crypto"), "bist": ("bist",), "kripto": ("crypto",)
 BENCH = {"bist": "XU100.IS", "crypto": "BTCUSDT"}
 
 
-# ---------------------------------------------------------------- durum
-def load(store):
-    s = store.get(KEY)
-    return json.loads(s) if s else None
+# ---------------------------------------------------------------- durum (birden fazla simülasyon)
+IDX = "sims"          # simülasyon kimlikleri (JSON liste)
+PREFIX = "sim:"       # her simülasyon kendi ayar anahtarında: sim:<kimlik>
+MAX_SIMS = 4
+HEARTBEAT = "sim_heartbeat"
 
 
-def save(store, s):
-    store.set(KEY, json.dumps(s, ensure_ascii=False))
+def _migrate(store):
+    """Eski tek simülasyon (anahtar 'sim') → yeni çoklu yapı."""
+    old = store.get(KEY)
+    if not old:
+        return
+    s = json.loads(old)
+    sid = s.get("id") or s.get("mode", "uzun")
+    s["id"] = sid
+    store.set(PREFIX + sid, json.dumps(s, ensure_ascii=False))
+    ids_ = json.loads(store.get(IDX) or "[]")
+    if sid not in ids_:
+        store.set(IDX, json.dumps(ids_ + [sid]))
+    store.set(KEY, None)
+
+
+def ids(store):
+    _migrate(store)
+    return [i for i in json.loads(store.get(IDX) or "[]") if store.get(PREFIX + i)]
+
+
+def load_all(store):
+    out = []
+    for i in ids(store):
+        v = store.get(PREFIX + i)
+        if v:
+            out.append(json.loads(v))
+    return out
+
+
+def load(store, sid=None):
+    """sid verilirse o simülasyon; verilmezse tek simülasyon varsa o, yoksa/birden fazlaysa None."""
+    if sid is None:
+        all_ = load_all(store)
+        return all_[0] if len(all_) == 1 else None
+    _migrate(store)
+    v = store.get(PREFIX + sid)
+    return json.loads(v) if v else None
+
+
+def save(store, s, must_exist=False):
+    """must_exist: tur sırasında kullanıcı simülasyonu sildiyse geri yazma."""
+    key = PREFIX + s["id"]
+    if must_exist and store.get(key) is None:
+        return
+    store.set(key, json.dumps(s, ensure_ascii=False))
+    ids_ = json.loads(store.get(IDX) or "[]")
+    if s["id"] not in ids_:
+        store.set(IDX, json.dumps(ids_ + [s["id"]]))
+
+
+def delete(store, sid):
+    store.set(PREFIX + sid, None)
+    store.set(IDX, json.dumps([i for i in json.loads(store.get(IDX) or "[]") if i != sid]))
+
+
+def resolve(store, text):
+    """'kisa', 'kısa', '2' (sıra no) veya kimliğin başı → kimlik; bulunamazsa None."""
+    t = (text or "").strip().lower().replace("ı", "i").replace("ş", "s").replace("ü", "u")
+    all_ = ids(store)
+    if t.isdigit() and 1 <= int(t) <= len(all_):
+        return all_[int(t) - 1]
+    if t in all_:
+        return t
+    m = [i for i in all_ if i.startswith(t)]
+    return m[0] if len(m) == 1 else None
+
+
+def label(s):
+    return f"{s['id']} · {MODES[s['mode']]['label'].split(' (')[0]} · {s['market']}"
 
 
 def currency(s):
@@ -72,16 +140,25 @@ def equity(s):
 
 
 # ---------------------------------------------------------------- başlat / durdur
-def start(store, data, cash, mode, market, now=None):
+def start(store, data, cash, mode, market, now=None, name=None):
     now = time.time() if now is None else now
+    if len(ids(store)) >= MAX_SIMS:
+        raise ValueError(f"En fazla {MAX_SIMS} simülasyon açılabilir. Birini silmek için: /sim sifirla AD")
     if mode not in MODES:
         raise ValueError("Mod 'uzun' veya 'kisa' olmalı.")
     if market not in MARKETS:
         raise ValueError("Piyasa 'hepsi', 'bist' veya 'kripto' olmalı.")
     if not 1000 <= cash <= 100_000_000:
         raise ValueError("Bakiye 1.000 ile 100.000.000 arasında olmalı.")
-    s = {"active": True, "mode": mode, "market": market, "start_cash": cash, "cash": cash, "started": now,
-         "started_str": datetime.now().strftime("%d.%m.%Y %H:%M"), "last_scan": {}, "last_heavy": 0,
+    existing = set(ids(store))
+    base = (name or (mode if market == "hepsi" else f"{mode}-{market}")).strip().lower()
+    if not base.replace("-", "").isalnum() or len(base) > 20:
+        raise ValueError("Simülasyon adı sadece harf, rakam ve '-' olabilir (en fazla 20 karakter).")
+    sid, k = base, 2
+    while sid in existing:
+        sid, k = f"{base}-{k}", k + 1
+    s = {"id": sid, "active": True, "mode": mode, "market": market, "start_cash": cash, "cash": cash, "started": now,
+         "started_str": datetime.fromtimestamp(now, pz.TZ).strftime("%d.%m.%Y %H:%M"), "last_scan": {}, "last_heavy": 0,
          "positions": {}, "trades": [], "bench_start": {}}
     for m in MARKETS[market]:
         try:
@@ -181,8 +258,8 @@ class _Memo:
 
     def candles(self, market, sym, interval, n):
         k = (market, sym, interval)
-        if k not in self.c:
-            self.c[k] = self.data.candles(market, sym, interval, n)
+        if k not in self.c:   # aynı sembol farklı uzunlukta istenirse kısa kalmasın: günlükte hep 200
+            self.c[k] = self.data.candles(market, sym, interval, max(n, 200) if interval == "1d" else n)
         return self.c[k]
 
 
@@ -349,18 +426,32 @@ def _close_on(memo, data, market, sym, day):
     return float(data.price(market, sym))
 
 
-def tick(store, data, now=None, scan_fn=None):
-    """Botun her kontrol turunda çağrılır. Bildirim mesajları döner.
+def tick(store, data, now=None, scan_fn=None, sid=None):
+    """Botun her kontrol turunda çağrılır: çalışan bütün simülasyonları ilerletir, bildirim mesajlarını döner.
+    Veriler simülasyonlar arasında paylaşılır (aynı tarama iki kez indirilmez)."""
+    now = time.time() if now is None else now
+    sims = [x for x in ([load(store, sid)] if sid else load_all(store)) if x and x["active"]]
+    many = len(ids(store)) > 1
+    memo = _Memo(data)
+    msgs = []
+    for s in sims:
+        try:
+            m = _tick_one(store, data, s, now, scan_fn, memo)
+        except Exception:
+            log.exception("Simülasyon turu hatası (%s)", s.get("id"))
+            continue
+        msgs += [f"[{s['id']}] {x}" if many else x for x in m]
+    store.set(HEARTBEAT, str(now))
+    return msgs
+
+
+def _tick_one(store, data, s, now, scan_fn, memo):
+    """Tek simülasyonu ilerletir.
     Bot kapalı kaldıysa aradaki süre, bot açıkmış gibi zaman sırasıyla oynatılır:
     stoplar gerçekleştiği saatte, alımlar sinyal günü kapanışında; mesajlar tek bir ⏪ özetinde gelir."""
-    s = load(store)
-    if not s or not s["active"]:
-        return []
-    now = time.time() if now is None else now
     out = []   # (an, mesaj)
     cfg = MODES[s["mode"]]
     _update_fx(s, data, now)
-    memo = _Memo(data)
     prev_tick = s.get("last_tick")
 
     if now - s.get("last_heavy", 0) >= HEAVY_EVERY:
@@ -401,7 +492,7 @@ def tick(store, data, now=None, scan_fn=None):
         if price <= p["stop"]:
             _sell(s, sym, price, "stop" if p["stop"] <= p["stop0"] else "iz stop", now, out, now)
     s["last_tick"] = now
-    save(store, s)
+    save(store, s, must_exist=True)
 
     live = [m for t, m in out if now - t < LATE]
     late = sorted((t, m) for t, m in out if now - t >= LATE)
@@ -419,8 +510,8 @@ def tick(store, data, now=None, scan_fn=None):
 
 
 # ---------------------------------------------------------------- raporlar
-def status_text(store, data, now=None):
-    s = load(store)
+def status_text(store, data, now=None, sid=None):
+    s = load(store, sid)
     if not s:
         return ("Simülasyon yok. Başlatmak için:\n/sim baslat 50000 uzun hepsi\n"
                 "(bakiye · mod: uzun veya kisa · piyasa: hepsi, bist veya kripto)")
@@ -433,7 +524,7 @@ def status_text(store, data, now=None):
             pass
     eq = equity(s)
     days = (now - s["started"]) / 86400
-    out = [f"🧪 Simülasyon · {'▶️ çalışıyor' if s['active'] else '⏸ durduruldu'}",
+    out = [f"🧪 Simülasyon [{s['id']}] · {'▶️ çalışıyor' if s['active'] else '⏸ durduruldu'}",
            f"{MODES[s['mode']]['label']} · piyasa: {s['market']} · başlangıç {s['started_str']} ({days:.1f} gün)", "",
            f"💰 Bakiye: {eq:,.0f}{u} (başlangıç {s['start_cash']:,.0f}{u}) · "
            f"%{(eq / s['start_cash'] - 1) * 100:+.2f} ({eq - s['start_cash']:+,.0f}{u})",
@@ -462,16 +553,37 @@ def status_text(store, data, now=None):
             "(stoplar gerçekleştiği saatte, yeni sinyaller o günün kapanışında). ⏪ = sonradan işlendi.",
             "ℹ️ Sanal işlemlerdir; gerçek emir gönderilmez. Kayma ve vergi dahil değildir. "
             "BIST fiyatları ~15 dk gecikmeli."]
-    save(store, s)
+    save(store, s, must_exist=True)
     return "\n".join(out)
 
 
-def history_text(store, n=15):
-    s = load(store)
+def summary_text(store, data):
+    """Bütün simülasyonların kısa özeti."""
+    all_ = load_all(store)
+    if not all_:
+        return None
+    out = [f"🧪 Simülasyonlar ({len(all_)}/{MAX_SIMS})"]
+    for k, s in enumerate(all_, 1):
+        u = currency(s)
+        for sym, p in s["positions"].items():
+            try:
+                p["last"] = float(data.price(p["market"], sym))
+            except Exception:
+                pass
+        eq = equity(s)
+        tr = s["trades"]
+        out.append(f"{k}. {'▶️' if s['active'] else '⏸'} {label(s)}\n   {eq:,.0f}{u} (%{(eq / s['start_cash'] - 1) * 100:+.2f}) · "
+                   f"açık {len(s['positions'])}/{SLOTS} · kapanan {len(tr)} ({sum(t['pnl'] > 0 for t in tr)} kazanan)")
+    out += ["", "Detay: /sim durum AD · geçmiş: /sim gecmis AD · yeni: /sim baslat 50000 kisa hepsi"]
+    return "\n".join(out)
+
+
+def history_text(store, n=15, sid=None):
+    s = load(store, sid)
     if not s or not s["trades"]:
         return "Henüz kapanan sanal işlem yok."
     u = currency(s)
-    out = [f"🧪 Son {min(n, len(s['trades']))} sanal işlem"]
+    out = [f"🧪 [{s['id']}] son {min(n, len(s['trades']))} sanal işlem"]
     for t in s["trades"][-n:][::-1]:
         out.append(f"{'🟢' if t['pnl'] > 0 else '🔴'} {t['symbol']} · {t['opened']} → {t['closed']}"
                    f"{' ⏪' if t.get('late') or t.get('late_open') else ''} · "

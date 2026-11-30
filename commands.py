@@ -34,8 +34,8 @@ HELP = """📋 KOMUTLAR
 /haber THYAO — son 7 günün haberlerini yapay zekâya yorumlat
 
 🧪 Simülasyon (sanal bakiye, otomatik al-sat)
-/sim baslat 50000 uzun hepsi — (bakiye · uzun/kisa · hepsi/bist/kripto)
-/sim durum · /sim gecmis · /sim durdur · /sim devam · /sim sifirla
+/sim baslat 50000 uzun hepsi — (bakiye · uzun/kisa · hepsi/bist/kripto · [ad]); en fazla 4 tane aynı anda
+/sim (özet) · /sim durum AD · /sim gecmis AD · /sim durdur AD · /sim devam AD · /sim sifirla AD
 
 📂 Pozisyon takibi (iz süren stop)
 /pozisyon THYAO 330 — aldığını ekle, stop otomatik
@@ -452,39 +452,67 @@ def cmd_haber(store, data, args):
 
 
 # ---------------- /sim ----------------
-SIM_USAGE = ("Kullanım:\n/sim baslat 50000 uzun hepsi — bakiye · mod (uzun / kisa) · piyasa (hepsi / bist / kripto)\n"
-             "/sim durum · /sim gecmis · /sim durdur · /sim devam · /sim sifirla")
+SIM_USAGE = ("Kullanım (en fazla 4 simülasyon aynı anda):\n"
+             "/sim baslat 50000 uzun hepsi — bakiye · mod (uzun / kisa) · piyasa (hepsi / bist / kripto) · [ad]\n"
+             "/sim — hepsinin özeti\n/sim durum AD · /sim gecmis AD · /sim durdur AD · /sim devam AD · /sim sifirla AD\n"
+             "AD yerine sıra numarası da yazılabilir (1, 2…). Tek simülasyon varsa AD gerekmez.")
+
+
+def _sim_pick(store, args, verb):
+    """Komuttaki ADı çözer; tek simülasyon varsa onu seçer."""
+    all_ = paper.ids(store)
+    if not all_:
+        raise UserError("Simülasyon yok.\n" + SIM_USAGE)
+    if args:
+        sid = paper.resolve(store, args[0])
+        if not sid:
+            raise UserError(f"'{args[0]}' adında simülasyon yok. Var olanlar: {', '.join(all_)}")
+        return sid
+    if len(all_) == 1:
+        return all_[0]
+    raise UserError(f"Hangisi? Birden fazla simülasyon var: {', '.join(all_)}\nÖrnek: /sim {verb} {all_[0]}")
 
 
 def cmd_sim(store, data, args):
-    sub = args[0].lower() if args else "durum"
+    sub = args[0].lower() if args else ""
+    rest = args[1:]
+    if sub == "":
+        return paper.summary_text(store, data) or paper.status_text(store, data)
     if sub == "baslat":
-        if paper.load(store) and paper.load(store)["active"]:
-            raise UserError("Zaten çalışan bir simülasyon var. Önce /sim sifirla yaz.")
-        cash = parse_number(args[1]) if len(args) > 1 else 50000.0
-        mode = args[2].lower() if len(args) > 2 else "uzun"
-        market = args[3].lower() if len(args) > 3 else "hepsi"
+        cash = parse_number(rest[0]) if rest else 50000.0
+        mode = rest[1].lower().replace("ı", "i") if len(rest) > 1 else "uzun"
+        market = rest[2].lower() if len(rest) > 2 else "hepsi"
+        name = rest[3] if len(rest) > 3 else None
         try:
-            s = paper.start(store, data, cash, mode, market)
+            s = paper.start(store, data, cash, mode, market, name=name)
         except ValueError as e:
             raise UserError(f"{e}\n{SIM_USAGE}")
         u = paper.currency(s)
-        return (f"🧪 Simülasyon başladı: {cash:,.0f}{u} sanal bakiye\n{paper.MODES[mode]['label']} · piyasa: {market}\n\n"
+        others = [i for i in paper.ids(store) if i != s["id"]]
+        return (f"🧪 Simülasyon [{s['id']}] başladı: {cash:,.0f}{u} sanal bakiye\n{paper.MODES[mode]['label']} · piyasa: {market}\n\n"
                 "İlk tarama birkaç dakika içinde son kapanmış güne göre yapılır, sonra her gün mumlar kapanınca "
                 "(BIST ~18:30, kripto 03:00) tekrarlanır. Her alım-satım buraya bildirilir.\n"
-                "Stoplar her dakika kontrol edilir. Bot açık kalmalı.\nDurum: /sim durum")
+                "Stoplar her dakika kontrol edilir; bilgisayar kapalı kalırsa açılınca aradaki süre oynatılır.\n"
+                f"Durum: /sim durum {s['id']}" + (f"\nDiğer simülasyonlar da çalışmaya devam ediyor: {', '.join(others)}" if others else ""))
     if sub == "durum":
-        return paper.status_text(store, data)
+        if not rest and len(paper.ids(store)) > 1:
+            return paper.summary_text(store, data)
+        return paper.status_text(store, data, sid=_sim_pick(store, rest, "durum") if paper.ids(store) else None)
     if sub in ("gecmis", "geçmiş"):
-        return paper.history_text(store)
+        return paper.history_text(store, sid=_sim_pick(store, rest, "gecmis"))
     if sub in ("durdur", "devam"):
-        s = paper.load(store)
-        if not s:
-            raise UserError("Simülasyon yok. " + SIM_USAGE)
+        sid = _sim_pick(store, rest, sub)
+        s = paper.load(store, sid)
         s["active"] = sub == "devam"
         paper.save(store, s)
-        return "▶️ Simülasyon devam ediyor." if s["active"] else "⏸ Simülasyon durduruldu (pozisyonlar korunur, /sim devam)."
-    if sub in ("sifirla", "sıfırla"):
-        store.set(paper.KEY, None)
-        return "🗑 Simülasyon silindi. Yeniden: /sim baslat 50000 uzun hepsi"
+        return (f"▶️ [{sid}] devam ediyor." if s["active"]
+                else f"⏸ [{sid}] durduruldu (pozisyonlar korunur, /sim devam {sid}).")
+    if sub in ("sifirla", "sıfırla", "sil"):
+        if rest and rest[0].lower() == "hepsi":
+            for i in paper.ids(store):
+                paper.delete(store, i)
+            return "🗑 Bütün simülasyonlar silindi. Yeniden: /sim baslat 50000 uzun hepsi"
+        sid = _sim_pick(store, rest, "sifirla")
+        paper.delete(store, sid)
+        return f"🗑 [{sid}] silindi. Diğerleri etkilenmez. Yeniden: /sim baslat 50000 uzun hepsi"
     raise UserError(SIM_USAGE)

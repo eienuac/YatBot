@@ -364,11 +364,7 @@ def api_backtest(q: str, conds: str = ""):
 
 
 # ---------------------------------------------------------------- simülasyon
-@app.get("/api/sim")
-def api_sim():
-    s = paper.load(store)
-    if not s:
-        return {"exists": False}
+def _sim_json(s):
     for sym, p in s["positions"].items():
         try:
             p["last"] = float(data.price(p["market"], sym))
@@ -382,11 +378,11 @@ def api_sim():
         except Exception:
             pass
     tr = s["trades"]
-    return {"exists": True, "active": s["active"], "mode": paper.MODES[s["mode"]]["label"], "market": s["market"],
+    return {"id": s["id"], "active": s["active"], "mode": paper.MODES[s["mode"]]["label"], "market": s["market"],
             "started": s["started_str"], "currency": paper.currency(s), "start_cash": s["start_cash"],
             "equity": eq, "cash": s["cash"], "ret_pct": (eq / s["start_cash"] - 1) * 100, "bench": bench,
-            "last_scan": s["last_scan"],
-            "updated": datetime.fromtimestamp(s["last_tick"]).strftime("%d.%m %H:%M") if s.get("last_tick") else None,
+            "last_scan": s["last_scan"], "slots": paper.SLOTS,
+            "updated": datetime.fromtimestamp(s["last_tick"], TZ).strftime("%d.%m %H:%M") if s.get("last_tick") else None,
             "positions": [{"symbol": display(k), "entry": p["entry"], "last": p["last"], "stop": p["stop"],
                            "days": p["days"], "kind": p["kind"], "opened": p.get("opened_str"), "late": p.get("late", False),
                            "ret_pct": (p["qty"] * p["last"] * paper._factor(s, p["market"]) * (1 - paper.FEE) / p["cost"] - 1) * 100}
@@ -395,17 +391,22 @@ def api_sim():
             "pnl_closed": sum(t["pnl"] for t in tr)}
 
 
-SIM_STALE = 300  # Telegram botu bu kadar süredir simülasyonu ilerletmediyse site ilerletir
+@app.get("/api/sim")
+def api_sim():
+    return {"sims": [_sim_json(s) for s in paper.load_all(store)], "max": paper.MAX_SIMS}
+
+
+SIM_STALE = 300  # Telegram botu bu kadar süredir simülasyonları ilerletmediyse site ilerletir
 
 
 def _sim_loop():
-    """Sadece web.bat açıkken (Telegram botu kapalı) simülasyon durmasın diye.
-    Bot çalışıyorsa her dakika kendisi ilerletir; site o zaman karışmaz."""
+    """Sadece web.bat açıkken (Telegram botu kapalı) simülasyonlar durmasın diye.
+    Bot çalışıyorsa her dakika kendisi ilerletir (kalp atışı yazar); site o zaman karışmaz."""
     while True:
         time.sleep(60)
         try:
-            s = paper.load(store)
-            if s and s["active"] and time.time() - s.get("last_tick", 0) > SIM_STALE:
+            beat = float(store.get(paper.HEARTBEAT) or 0)
+            if time.time() - beat > SIM_STALE and any(s["active"] for s in paper.load_all(store)):
                 paper.tick(store, data)
         except Exception as e:
             print(f"Simülasyon güncellenemedi: {e}")
@@ -417,8 +418,12 @@ async def api_sim_action(request: Request):
     act = b.get("action")
     if act == "start":
         args = ["baslat", str(b.get("cash", 50000)), b.get("mode", "uzun"), b.get("market", "hepsi")]
+        if (b.get("name") or "").strip():
+            args.append(b["name"].strip())
     elif act in ("durdur", "devam", "sifirla"):
-        args = [act]
+        if not b.get("id"):
+            raise HTTPException(400, "Simülasyon kimliği gerekli")
+        args = [act, str(b["id"])]
     else:
         raise HTTPException(400, "Bilinmeyen işlem")
     return _cmd(c.cmd_sim, args)

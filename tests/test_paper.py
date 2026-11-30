@@ -113,7 +113,7 @@ def test_validation_and_commands(setup):
     assert "Simülasyon yok" in cmd_sim(store, d, ["durum"])
     assert "başladı" in cmd_sim(store, d, ["baslat", "50000", "kisa", "bist"])
     with pytest.raises(UserError):
-        cmd_sim(store, d, ["baslat", "1000"])                          # zaten çalışıyor
+        cmd_sim(store, d, ["baslat", "50000", "kisa", "bist", "çok uzun ad!!"])   # geçersiz ad
     assert "durduruldu" in cmd_sim(store, d, ["durdur"])
     assert paper.tick(store, d, now=now_after(d), scan_fn=cand()) == []   # durdurulmuşken işlem yok
     assert "silindi" in cmd_sim(store, d, ["sifirla"]) and paper.load(store) is None
@@ -247,3 +247,60 @@ def test_hourly_split_scale_mismatch_is_aligned(setup):
     paper.tick(store, d, now=now_after(d), scan_fn=lambda *a: [])
     t = paper.load(store)["trades"][-1]
     assert t["closed"].endswith("15:00") and "saat" not in t["reason"]
+
+
+def test_two_simulations_run_side_by_side(setup):
+    """Uzun ve kısa vade aynı anda: ayrı bakiye, ayrı pozisyon; veri bir kez indirilir; mesajlar adla etiketli."""
+    from commands import UserError, cmd_sim
+    store, d = setup
+    assert "[uzun-bist]" in cmd_sim(store, d, ["baslat", "50000", "uzun", "bist"])
+    assert "[kisa-bist]" in cmd_sim(store, d, ["baslat", "20000", "kisa", "bist"])
+    assert paper.ids(store) == ["uzun-bist", "kisa-bist"]
+    calls = []
+
+    def scan(data, m, mode, at, store_):
+        calls.append(mode)
+        kind = "kisa" if mode == "kisa" else "kirilim"
+        return [{"market": "bist", "symbol": "AAA.IS", "kind": kind, "stop": 95.0, "risk": 0.05, "day": ""}]
+    msgs = paper.tick(store, d, now=now_after(d), scan_fn=scan)
+    assert sorted(calls) == ["kisa", "uzun"]
+    assert any(m.startswith("[uzun-bist]") for m in msgs) and any(m.startswith("[kisa-bist]") for m in msgs)
+    u, k = paper.load(store, "uzun-bist"), paper.load(store, "kisa-bist")
+    assert "AAA.IS" in u["positions"] and "AAA.IS" in k["positions"]
+    assert u["start_cash"] == 50000 and k["start_cash"] == 20000 and u["cash"] != k["cash"]
+    # komutlar: ad gerekli, sıra no ve kısaltma çalışır, biri silinince diğeri kalır
+    with pytest.raises(UserError):
+        cmd_sim(store, d, ["durdur"])
+    assert "[kisa-bist] durduruldu" in cmd_sim(store, d, ["durdur", "2"])
+    assert "Simülasyonlar (2/4)" in cmd_sim(store, d, [])
+    d.px["AAA.IS"] = 94.0
+    msgs = paper.tick(store, d, now=now_after(d) + 120, scan_fn=scan)
+    assert len(msgs) == 1 and msgs[0].startswith("[uzun-bist]") and "SİM SAT" in msgs[0]   # durdurulan işlem yapmaz
+    assert "silindi" in cmd_sim(store, d, ["sifirla", "uzun"])
+    assert paper.ids(store) == ["kisa-bist"] and paper.load(store)["id"] == "kisa-bist"
+
+
+def test_same_mode_twice_gets_unique_id_and_limit(setup):
+    store, d = setup
+    ids = [paper.start(store, d, 10000, "uzun", "hepsi")["id"] for _ in range(4)]
+    assert ids == ["uzun", "uzun-2", "uzun-3", "uzun-4"]
+    with pytest.raises(ValueError):
+        paper.start(store, d, 10000, "kisa", "hepsi")
+
+
+def test_old_single_simulation_is_migrated(setup):
+    import json
+    store, d = setup
+    old = {"active": True, "mode": "kisa", "market": "hepsi", "start_cash": 50000, "cash": 50000, "started": 0,
+           "started_str": "-", "last_scan": {}, "last_heavy": 0, "positions": {}, "trades": [], "bench_start": {}}
+    store.set("sim", json.dumps(old))
+    assert paper.ids(store) == ["kisa"] and paper.load(store)["id"] == "kisa"
+    assert store.get("sim") is None
+
+
+def test_deleted_during_tick_is_not_resurrected(setup):
+    store, d = setup
+    s = paper.start(store, d, 50000, "uzun", "bist", now=0)
+    paper.delete(store, s["id"])
+    paper.save(store, s, must_exist=True)
+    assert paper.ids(store) == [] and paper.load(store, s["id"]) is None

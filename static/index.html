@@ -177,7 +177,9 @@
       <input class="grow" name="cash" value="50000" inputmode="decimal" aria-label="Başlangıç bakiyesi">
       <select name="mode" aria-label="Mod"><option value="uzun">Uzun/orta vade</option><option value="kisa">Kısa vade</option></select>
       <select name="market" aria-label="Piyasa"><option value="hepsi">BIST + Kripto</option><option value="bist">BIST</option><option value="kripto">Kripto</option></select>
-      <button class="primary" type="submit">Simülasyonu başlat</button>
+      <input name="name" placeholder="Ad (isteğe bağlı)" maxlength="20" aria-label="Simülasyon adı" style="max-width:170px">
+      <button class="primary" type="submit">Yeni simülasyon başlat</button>
+      <span class="muted small" id="sim-count"></span>
     </form>
     <div class="banner warn small">Sanal bakiyeyle otomatik al-sat: gerçek emir gönderilmez. Bot (baslat.bat) açık kaldığı sürece her gün mumlar kapanınca tarar, sinyal verenleri alır, stoplarda satar. Her işlem Telegram'a da bildirilir.</div>
     <div id="sim-out"></div>

@@ -327,17 +327,32 @@ setInterval(() => {
   if (!document.hidden && !$("#tab-sim").classList.contains("hidden")) loadSim();
 }, 60000);
 
+let SIM_OPEN = null;   // açık (genişletilmiş) simülasyon kartı
 async function loadSim() {
   const out = $("#sim-out");
-  let s;
-  try { s = await api("/api/sim"); } catch (e) { out.innerHTML = `<div class="banner err">⚠️ ${esc(e.message)}</div>`; return; }
-  $("#sim-form").classList.toggle("hidden", s.exists);
-  if (!s.exists) { out.innerHTML = `<div class="card empty">Henüz simülasyon yok. Bakiye, mod ve piyasa seçip başlat.</div>`; return; }
+  let r;
+  try { r = await api("/api/sim"); } catch (e) { out.innerHTML = `<div class="banner err">⚠️ ${esc(e.message)}</div>`; return; }
+  const sims = r.sims;
+  $("#sim-form").classList.toggle("hidden", sims.length >= r.max);
+  $("#sim-count").textContent = `${sims.length}/${r.max} simülasyon`;
+  if (!sims.length) { out.innerHTML = `<div class="card empty">Henüz simülasyon yok. Bakiye, mod ve piyasa seçip başlat. Aynı anda ${r.max} taneye kadar açabilirsin (ör. biri uzun, biri kısa vade).</div>`; return; }
+  if (!sims.some((s) => s.id === SIM_OPEN)) SIM_OPEN = sims[0].id;
+  let h = "";
+  if (sims.length > 1) {
+    h += `<div class="card"><h3>Karşılaştırma</h3><div class="table-wrap"><table><thead><tr><th>Simülasyon</th><th>Piyasa</th><th class="r">Bakiye</th>
+      <th class="r">Kâr/zarar</th><th class="r">Açık</th><th class="r">Kapanan</th><th class="r">Kazanma</th><th>Durum</th></tr></thead><tbody>
+      ${sims.map((s) => `<tr class="click" data-open="${esc(s.id)}"><td><b>${esc(s.id)}</b><div class="muted small">${esc(s.mode)}</div></td><td>${esc(s.market)}</td>
+        <td class="r">${num(s.equity, 0)}${esc(s.currency)}</td><td class="r">${pct(s.ret_pct, 2)}</td><td class="r">${s.positions.length}/${s.slots}</td>
+        <td class="r">${s.n_trades}</td><td class="r">${s.n_trades ? Math.round(s.wins / s.n_trades * 100) + "%" : "-"}</td>
+        <td>${s.active ? '<span class="pill ok">▶️ çalışıyor</span>' : '<span class="pill">⏸ durdu</span>'}</td></tr>`).join("")}
+      </tbody></table></div><p class="muted small">Satıra tıkla → ayrıntı.</p></div>`;
+  }
+  const s = sims.find((x) => x.id === SIM_OPEN);
   const u = esc(s.currency);
   const bench = Object.entries(s.bench).map(([k, v]) => `${esc(k)} ${pct(v, 2)}`).join(" · ") || "-";
-  let h = `<div class="card"><div class="row" style="justify-content:space-between"><h2>${s.active ? "▶️" : "⏸"} ${esc(s.mode)}</h2>
-      <div class="row"><button class="ghost" data-sim="${s.active ? "durdur" : "devam"}">${s.active ? "Durdur" : "Devam et"}</button>
-      <button class="ghost" data-sim="sifirla">Sıfırla</button></div></div>
+  h += `<div class="card"><div class="row" style="justify-content:space-between"><h2>${s.active ? "▶️" : "⏸"} [${esc(s.id)}] ${esc(s.mode)}</h2>
+      <div class="row"><button class="ghost" data-sim="${s.active ? "durdur" : "devam"}" data-id="${esc(s.id)}">${s.active ? "Durdur" : "Devam et"}</button>
+      <button class="ghost" data-sim="sifirla" data-id="${esc(s.id)}">Sil</button></div></div>
     <p class="muted small">Piyasa: ${esc(s.market)} · başlangıç ${esc(s.started)} · aynı sürede ${bench}</p>
     <p class="muted small">Kayıtlı · son güncelleme ${esc(s.updated || "henüz yok")} — bilgisayar kapalı kalsa bile açılınca aradaki süre bot açıkmış gibi oynatılır (⏪ = sonradan işlendi)</p>
     <div class="grid4" style="margin-top:10px">
@@ -346,7 +361,7 @@ async function loadSim() {
       <div class="stat"><div class="k">Nakit</div><div class="v">${num(s.cash, 0)}${u}</div></div>
       <div class="stat"><div class="k">Kapanan işlem</div><div class="v">${s.n_trades} <span class="small muted">(${s.wins} kazanan)</span></div></div>
     </div></div>`;
-  h += `<div class="card"><h3>📂 Açık pozisyonlar (${s.positions.length}/5)</h3><div class="table-wrap"><table><thead><tr><th>Sembol</th><th>Tür</th>
+  h += `<div class="card"><h3>📂 Açık pozisyonlar (${s.positions.length}/${s.slots})</h3><div class="table-wrap"><table><thead><tr><th>Sembol</th><th>Tür</th>
     <th class="r">Giriş</th><th class="r">Fiyat</th><th class="r">K/Z</th><th class="r">Stop</th><th class="r">Gün</th></tr></thead><tbody>
     ${s.positions.map((p) => `<tr><td><b>${esc(p.symbol)}</b>${p.opened ? `<div class="muted small">${p.late ? '<span title="Bot kapalıyken gerçekleşti; bot açılınca bot açıkmış gibi geriye dönük işlendi">⏪</span> ' : ""}alış ${esc(p.opened)}</div>` : ""}</td><td>${esc(p.kind)}</td><td class="r">${num(p.entry)}</td><td class="r">${num(p.last)}</td>
       <td class="r">${pct(p.ret_pct)}</td><td class="r">${num(p.stop)}</td><td class="r">${p.days}</td></tr>`).join("") || `<tr><td colspan="7" class="empty">Açık pozisyon yok.</td></tr>`}
@@ -357,17 +372,22 @@ async function loadSim() {
       <td class="r">${num(t.exit)}</td><td class="r">${pct(t.ret * 100)} <span class="muted small">(${num(t.pnl, 0)}${u})</span></td><td>${esc(t.reason)}</td></tr>`).join("") || `<tr><td colspan="7" class="empty">Henüz yok.</td></tr>`}
     </tbody></table></div></div>`;
   out.innerHTML = h;
+  $$("[data-open]").forEach((tr) => tr.addEventListener("click", () => { SIM_OPEN = tr.dataset.open; loadSim(); }));
   $$("[data-sim]").forEach((b) => b.addEventListener("click", () => busy(b, async () => {
-    if (b.dataset.sim === "sifirla" && !confirm("Simülasyon silinsin mi?")) return;
-    const r = await api("/api/sim", { method: "POST", body: { action: b.dataset.sim } }); toast(r.message); loadSim();
+    if (b.dataset.sim === "sifirla" && !confirm(`[${b.dataset.id}] simülasyonu silinsin mi? Diğerleri etkilenmez.`)) return;
+    const r = await api("/api/sim", { method: "POST", body: { action: b.dataset.sim, id: b.dataset.id } }); toast(r.message); loadSim();
   })));
 }
 $("#sim-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const f = e.target;
   busy($("button[type=submit]", f), async () => {
-    const r = await api("/api/sim", { method: "POST", body: { action: "start", cash: f.cash.value, mode: f.mode.value, market: f.market.value } });
-    toast(r.message, 8000); loadSim();
+    const r = await api("/api/sim", { method: "POST", body: { action: "start", cash: f.cash.value, mode: f.mode.value, market: f.market.value, name: f.name.value } });
+    toast(r.message, 8000);
+    const m = /\[([^\]]+)\]/.exec(r.message || "");
+    if (m) SIM_OPEN = m[1];
+    f.name.value = "";
+    loadSim();
   });
 });
 
