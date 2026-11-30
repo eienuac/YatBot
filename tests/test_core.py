@@ -226,3 +226,20 @@ def test_adjust_splits():
     assert c["c"][0] == 100.0                  # orijinal veri değişmez
     normal = {"t": [1, 2], "o": [10.0, 10.5], "h": [10.0, 11.0], "l": [10.0, 10.0], "c": [10.0, 10.9], "v": [1.0, 1.0]}
     assert adjust_splits(normal)["c"] == [10.0, 10.9]
+
+
+def test_closed_only_drops_open_candle():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from data import closed_day, closed_only
+    tz = ZoneInfo("Europe/Istanbul")
+    day = lambda d, h=9, m=30: datetime(2026, 12, d, h, m, tzinfo=tz).timestamp()
+    bist = {"t": [day(1), day(2)], "o": [1, 2], "h": [1, 2], "l": [1, 2], "c": [1, 2], "v": [1, 2]}
+    assert len(closed_only("bist", bist, now=day(2, 14))["c"]) == 1          # seans içi: bugünkü mum açık
+    assert len(closed_only("bist", bist, now=day(2, 18, 31))["c"]) == 2      # 18:30'dan sonra kapanmış
+    assert len(closed_only("bist", bist, now=day(3, 10))["c"]) == 2          # ertesi gün
+    assert closed_day("bist", bist, now=day(2, 14)) == "01.12"
+    utc0 = datetime(2026, 12, 2, 0, 0, tzinfo=ZoneInfo("UTC")).timestamp()
+    cr = {"t": [utc0 - 86400, utc0], "o": [1, 2], "h": [1, 2], "l": [1, 2], "c": [1, 2], "v": [1, 2]}
+    assert len(closed_only("crypto", cr, now=utc0 + 3600)["c"]) == 1         # Binance son mumu açık gün
+    assert len(closed_only("crypto", cr, now=utc0 + 86400 + 1)["c"]) == 2

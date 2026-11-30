@@ -304,3 +304,20 @@ def test_deleted_during_tick_is_not_resurrected(setup):
     paper.delete(store, s["id"])
     paper.save(store, s, must_exist=True)
     assert paper.ids(store) == [] and paper.load(store, s["id"]) is None
+
+
+def test_resume_after_pause_skips_paused_signals_but_keeps_stops(setup):
+    from commands import cmd_sim
+    store, d = setup
+    paper.start(store, d, 50000, "uzun", "bist", now=0)
+    paper.tick(store, d, now=now_after(d), scan_fn=cand())             # AAA 95 stopla alındı
+    cmd_sim(store, d, ["durdur"])
+    d.series("AAA.IS", [100.0] * 30 + [99.0, 98.0, 92.0])               # duraklatılmışken stop delindi
+    d.series("BBB.IS", [50.0] * 33)
+    d.series("XU100.IS", [1000.0] * 33)
+    cmd_sim(store, d, ["devam"])
+    s = paper.load(store); s["resume_at"] = now_after(d) - 60; paper.save(store, s)
+    paper.tick(store, d, now=now_after(d), scan_fn=cand("BBB.IS", 45.0))
+    s = paper.load(store)
+    assert "AAA.IS" not in s["positions"] and s["trades"][-1]["symbol"] == "AAA"   # stop işlendi
+    assert "BBB.IS" not in s["positions"]                                # duraklatılan günlerin sinyali alınmadı

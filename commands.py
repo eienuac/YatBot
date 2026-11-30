@@ -1,5 +1,6 @@
 """Telegram komutlarının mantığı. Her fonksiyon (store, data, args) alır ve cevap metni döner."""
 import re
+import time
 
 import analysis
 import backtest
@@ -7,7 +8,7 @@ import news
 import paper
 import positions
 import strategy
-from data import INTERVALS, CycleCache, display, fmt, unit
+from data import INTERVALS, CycleCache, closed_day, closed_only, display, fmt, unit
 from engine import CHANGE_WINDOWS, describe
 from storage import Alert, Store
 
@@ -270,14 +271,22 @@ BENCH = {"bist": "XU100.IS", "crypto": "BTCUSDT"}
 
 
 def bench_for(data, market, symbol, n=analysis.LOOKBACK):
-    """Göreceli güç için karşılaştırma endeksi: BIST -> BIST 100, kripto -> BTC."""
+    """Göreceli güç için karşılaştırma endeksi: BIST -> BIST 100, kripto -> BTC (sadece kapanmış günler)."""
     b = BENCH[market]
     if b == symbol:
         return None
     try:
-        return data.candles(market, b, "1d", n)
+        return closed_only(market, data.candles(market, b, "1d", n))
     except Exception:
         return None
+
+
+def decided_note(market, d1):
+    """Kararın hangi kapanmış güne göre verildiğini söyleyen satır."""
+    day = closed_day(market, d1)
+    last_open = len(closed_only(market, d1)["t"]) < len(d1["t"])
+    return (f"\n🕒 Karar {day} kapanışına göre" + (" (bugünkü mum henüz kapanmadı; kapanınca güncellenir)." if last_open else ".")
+            if day else "")
 
 
 def news_section(store, market, symbol, context):
@@ -298,9 +307,10 @@ def news_section(store, market, symbol, context):
 def alim_report(data, text, store=None):
     market, symbol = _resolve(data, text)
     d1 = data.candles(market, symbol, "1d", analysis.LOOKBACK)
-    st = strategy.evaluate(d1, bench_for(data, market, symbol), market_filter=(market == "bist"))
+    st = strategy.evaluate(closed_only(market, d1), bench_for(data, market, symbol), market_filter=(market == "bist"))
     name, u = display(symbol), unit(market, symbol)
     body = strategy.format_setup(name, u, st, data.price(market, symbol), mom_warn=(market == "bist"))
+    body += decided_note(market, d1)
     body += news_section(store, market, symbol, f"/alim kararı: {strategy.LABELS[st.verdict]}")[0]
     if market == "bist":
         body += "\nℹ️ BIST verisi ~15 dk gecikmeli."
@@ -312,9 +322,10 @@ def alim_report(data, text, store=None):
 def kirilim_report(data, text, store=None):
     market, symbol = _resolve(data, text)
     d1 = data.candles(market, symbol, "1d", analysis.LOOKBACK)
-    b = strategy.evaluate_breakout(d1, bench_for(data, market, symbol))
+    b = strategy.evaluate_breakout(closed_only(market, d1), bench_for(data, market, symbol))
     name, u = display(symbol), unit(market, symbol)
     body = strategy.format_breakout(name, u, b, data.price(market, symbol), mom_warn=(market == "bist"))
+    body += decided_note(market, d1)
     body += news_section(store, market, symbol, "kırılım sinyali " + ("VAR" if b.ok else "yok"))[0]
     if market == "bist":
         body += "\nℹ️ BIST verisi ~15 dk gecikmeli."
@@ -327,9 +338,10 @@ def kirilim_report(data, text, store=None):
 def kisa_report(data, text, store=None):
     market, symbol = _resolve(data, text)
     d1 = data.candles(market, symbol, "1d", analysis.LOOKBACK)
-    b = strategy.evaluate_short(d1, bench_for(data, market, symbol))
+    b = strategy.evaluate_short(closed_only(market, d1), bench_for(data, market, symbol))
     name, u = display(symbol), unit(market, symbol)
     body = strategy.format_short(name, u, b, data.price(market, symbol), mom_warn=(market == "bist"))
+    body += decided_note(market, d1)
     body += news_section(store, market, symbol, "kısa vade sinyali " + ("VAR" if b.ok else "yok"))[0]
     if market == "bist":
         body += "\nℹ️ BIST verisi ~15 dk gecikmeli."
@@ -350,9 +362,9 @@ def cmd_tara(store, data, args):
         try:
             if market not in benches:
                 benches[market] = bench_for(data, market, None)
-            d1 = data.candles(market, symbol, "1d", analysis.LOOKBACK)
+            d1 = closed_only(market, data.candles(market, symbol, "1d", analysis.LOOKBACK))
             st = strategy.evaluate(d1, benches[market], market_filter=(market == "bist"))
-            bo = strategy.evaluate_breakout(d1)
+            bo = strategy.evaluate_breakout(d1, benches[market])
         except Exception:
             rows.append((len(order), f"⚠️ {display(symbol)}: veri alınamadı"))
             continue
@@ -440,7 +452,7 @@ def cmd_haber(store, data, args):
                         "ANTHROPIC_API_KEY yok). .env dosyasını kontrol et.")
     market, symbol = _resolve(data, args[0])
     refresh = len(args) > 1 and args[1].lower() in ("yenile", "guncelle", "güncelle")
-    d1 = data.candles(market, symbol, "1d", analysis.LOOKBACK)
+    d1 = closed_only(market, data.candles(market, symbol, "1d", analysis.LOOKBACK))
     st = strategy.evaluate(d1, bench_for(data, market, symbol), market_filter=(market == "bist"))
     bo = strategy.evaluate_breakout(d1)
     ctx = f"/alim: {strategy.LABELS[st.verdict]} · kırılım: {'var' if bo.ok else 'yok'}"
@@ -503,6 +515,8 @@ def cmd_sim(store, data, args):
     if sub in ("durdur", "devam"):
         sid = _sim_pick(store, rest, sub)
         s = paper.load(store, sid)
+        if sub == "devam" and not s["active"]:
+            s["resume_at"] = time.time()   # duraklatılan günlerin sinyalleri alınmaz (stoplar yine işlenir)
         s["active"] = sub == "devam"
         paper.save(store, s)
         return (f"▶️ [{sid}] devam ediyor." if s["active"]

@@ -31,7 +31,7 @@ import paper
 import positions
 import scanner
 import strategy
-from data import MarketData, display, unit
+from data import MarketData, closed_day, closed_only, display, unit
 from indicators import bollinger_series, macd_series, rsi_series, sma_series
 from storage import Store
 
@@ -177,9 +177,10 @@ def api_analyze(q: str):
     if len(d1["c"]) < 30:
         raise HTTPException(400, "Bu sembol için yeterli geçmiş yok.")
     bench = c.bench_for(data, market, symbol)
-    n = len(d1["c"])
+    dc = closed_only(market, d1)          # karar son kapanmış güne göre; grafik canlı
+    n = len(dc["c"])
     if n > strategy.WARMUP:
-        P = strategy.Prepared(d1, bench, market_filter=(market == "bist"))
+        P = strategy.Prepared(dc, bench, market_filter=(market == "bist"))
         st, bo, sh = strategy.setup_at(P, n - 1), strategy.breakout_at(P, n - 1), strategy.short_at(P, n - 1)
     else:
         st, bo = strategy.Setup("veri", d1["c"][-1]), strategy.Breakout(False, d1["c"][-1], None, [], None)
@@ -203,6 +204,7 @@ def api_analyze(q: str):
         "short": {"ok": sh.ok, "stop": sh.stop, "checks": _checks(sh.checks), "warn": sh.warn},
         "levels": {"support": sup, "resistance": res},
         "momentum": _mom_json(st.mom or bo.mom, market),
+        "decided": closed_day(market, d1), "open_candle": len(dc["t"]) < len(d1["t"]),
         "report": report,
         "candles": [{"time": a, "open": o, "high": h, "low": l, "close": x}
                     for a, o, h, l, x in zip(t, d1["o"], d1["h"], d1["l"], cl)],

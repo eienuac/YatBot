@@ -7,7 +7,7 @@ from datetime import datetime
 
 import news
 import strategy
-from data import adjust_splits, display, fmt, unit
+from data import adjust_splits, closed_only, display, fmt, unit
 
 log = logging.getLogger(__name__)
 
@@ -102,8 +102,10 @@ def scan(data, scope="hepsi", extra=()):
         syms = sorted(set(s + ".IS" for s in BIST_UNIVERSE) | {s for m, s in extra if m == "bist"})
         got = bist_batch(syms + ["XU100.IS"])
         bench = got.pop("XU100.IS", None)  # göreceli güç ve piyasa filtresi için BIST 100
+        bench = closed_only("bist", bench) if bench else None
         failed += len(syms) - len(got)
         for s, c in got.items():
+            c = closed_only("bist", c)   # karar son kapanmış güne göre (backtest/simülasyon ile aynı)
             st = strategy.evaluate(c, bench, market_filter=True)
             st.short = strategy.evaluate_short(c, bench)
             if st.market is not None:
@@ -114,10 +116,12 @@ def scan(data, scope="hepsi", extra=()):
         with ThreadPoolExecutor(max_workers=8) as ex:
             got = dict(ex.map(lambda x: _crypto_one(data, x), syms))
         btc = got.get("BTCUSDT") or _crypto_one(data, "BTCUSDT")[1]
+        btc = closed_only("crypto", btc) if btc else None
         for s, c in got.items():
             if c is None or not c["c"]:
                 failed += 1
             else:
+                c = closed_only("crypto", c)   # Binance'in son mumu açık gün: karar dünkü kapanışa göre
                 b = btc if s != "BTCUSDT" else None
                 st = strategy.evaluate(c, b)
                 st.short = strategy.evaluate_short(c, b)
@@ -239,6 +243,7 @@ def format_scan(results, failed, scope, previous=(), market_state=None, newsmap=
             out.append(f"… ve {len(by['izle']) - 10} tane daha")
     out += ["", f"❌ Uygun değil: {len(by['yok'])} · ❔ veri yetersiz: {len(by['veri'])}",
             "M6/8 = momentum skoru (8 koşuldan kaçı tutuyor); listeler yüksekten düşüğe sıralı.",
+            "Kararlar son KAPANMIŞ güne göre (BIST 18:30'dan sonra bugün, kripto 03:00'te kapanan gün).",
             "Detay ve grafik: /alim SEMBOL · /kirilim SEMBOL · /kisa SEMBOL",
             "⚠️ Kural tabanlı tarama, yatırım tavsiyesi değildir. BIST ~15 dk gecikmeli."]
     text = "\n".join(out)

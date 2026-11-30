@@ -130,8 +130,9 @@ def open_position(store: Store, data, market, symbol, entry, stop=None, now=None
     c = data.candles(market, symbol, "1d", 400)
     k = last_closed_index(market, c, now)
     if stop is None:
-        st = strategy.evaluate(c)
-        atr = atr_series(c["h"], c["l"], c["c"])[-1]
+        cc = {key: v[:k + 1] for key, v in c.items()}   # sadece kapanmış mumlar
+        st = strategy.evaluate(cc)
+        atr = atr_series(cc["h"], cc["l"], cc["c"])[-1]
         if st.stop and st.stop < entry:
             stop = st.stop
         elif atr:

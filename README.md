@@ -156,6 +156,11 @@ Grafik yükselen trendde · kapanış son 55 günün en yüksek fiyatının üst
 ortalamanın ≥1.5 katı. Başlangıç stopu = kapanış − 2 ATR. Sadece yükselen trendde kullanılır;
 testte yatay/karışık grafiklerde zarar ettirdi.
 
+### 🕒 Kararlar kapanmış güne göre
+Bütün sinyal kararları (tarama, /alim, /kirilim, /kisa, web analizi) son **kapanmış** günlük muma göre verilir —
+backtest ve simülasyonla aynı. BIST'te gün 18:30'dan sonra kapanmış sayılır (18:00 + ~15 dk veri gecikmesi),
+kriptoda günlük mum 03:00'te kapanır. Grafik ve güncel fiyat canlıdır; raporda "🕒 Karar 30.11 kapanışına göre" yazar.
+
 ### 📈 Momentum skoru (tüm analizlerde ve taramada)
 8 koşul, her biri 1 puan: MA200 yükseliyor · son 20 günde %10+ yükseliş · yeşil mum · ADX > 25 · +DI > −DI ·
 MACD histogramı pozitif · son 3 ayda endeksten güçlü · 52 haftalık zirveye %5'ten yakın.

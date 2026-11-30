@@ -224,6 +224,33 @@ def _to_4h(c: dict) -> dict:
     return out
 
 
+def closed_only(market: str, c: dict, now: float | None = None) -> dict:
+    """Sadece kapanmış günlük mumlar. Sinyal kararları (backtest ve simülasyon gibi) kapanmış güne göre verilir:
+    kriptoda Binance'in son mumu her zaman açık gündür (03:00'te kapanır); BIST'te gün 18:30'dan önce kapanmamıştır
+    (18:00 kapanış + ~15 dk veri gecikmesi). Açık mumun hacmi eksik olduğu için hacim şartları yanlış sonuç verirdi."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    if not c.get("t"):
+        return c
+    now = time.time() if now is None else now
+    last = c["t"][-1]
+    if market == "crypto":
+        open_ = last + 86400 > now
+    else:
+        tz = ZoneInfo("Europe/Istanbul")
+        d, t = datetime.fromtimestamp(last, tz), datetime.fromtimestamp(now, tz)
+        open_ = d.date() == t.date() and (t.hour, t.minute) < (18, 30)
+    return {k: v[:-1] for k, v in c.items()} if open_ else c
+
+
+def closed_day(market: str, c: dict, now: float | None = None) -> str | None:
+    """Kararın dayandığı kapanmış günün tarihi (gg.aa)."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    cc = closed_only(market, c, now)
+    return datetime.fromtimestamp(cc["t"][-1], ZoneInfo("Europe/Istanbul")).strftime("%d.%m") if cc["t"] else None
+
+
 def empty_candles():
     return {k: [] for k in "tohlcv"}
 

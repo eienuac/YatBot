@@ -205,7 +205,8 @@ async function analyze(sym) {
   $("#an-body").classList.remove("hidden");
   $("#an-title").textContent = d.symbol;
   $("#an-price").textContent = num(d.price) + d.unit;
-  $("#an-regime").innerHTML = `Grafik türü: ${regimePill(d.regime)} <span class="muted">${esc(d.regime.note)}</span>`;
+  $("#an-regime").innerHTML = `Grafik türü: ${regimePill(d.regime)} <span class="muted">${esc(d.regime.note)}</span>` +
+    (d.decided ? `<div class="muted small" style="margin-top:4px">🕒 Sinyal kararları ${esc(d.decided)} kapanışına göre${d.open_candle ? " (bugünkü mum henüz kapanmadı; grafikte görünür, kapanınca karar güncellenir)" : ""}.</div>` : "");
   drawCharts(d);
   renderSetup(d);
   renderBreakout(d);

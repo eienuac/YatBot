@@ -458,6 +458,9 @@ def _tick_one(store, data, s, now, scan_fn, memo):
         s["last_heavy"] = now
         for at, market, day in _pending(s, memo, now):
             _advance(s, memo, at, cfg, now, out)          # o ana kadarki stoplar / süre dolumları
+            if at < s.get("resume_at", 0):                # duraklatılmışken kapanan gün: yeni alım yok
+                s["last_scan"][market] = day
+                continue
             try:
                 cands = (scan_market(data, market, s["mode"], at + 60, store, memo) if scan_fn is None
                          else scan_fn(data, market, s["mode"], at + 60, store))
