@@ -111,17 +111,20 @@ def test_scanner_format_and_new_flag(tmp_path, monkeypatch):
     store = Store(str(tmp_path / "s.db"))
     text = scanner.run_scan(store, data=None, scope="bist")
     assert "Taranan: 2 BIST + 0 kripto (1 veri alınamadı)" in text
-    assert "Alıma uygun" in text and "yatırım tavsiyesi" in text
+    assert "GERİ ÇEKİLME" in text and "KIRILIM" in text and "yatırım tavsiyesi" in text
     # aynı sonuçla ikinci taramada 🆕 olmamalı
     assert "🆕" not in scanner.run_scan(store, data=None, scope="bist")
 
 
 def test_scanner_new_flag_logic():
     import scanner
-    st = strategy.Setup("uygun", 100.0, stop=95.0, target=115.0, rr=3.0)
-    text = scanner.format_scan([("bist", "AAA.IS", st)], 0, "bist", previous=set())
+    st = strategy.Setup("uygun", 100.0, stop=95.0, target=115.0, rr=3.0, regime="yukselen")
+    bo = strategy.Breakout(True, 100.0, 92.0, [], "yukselen")
+    rows = [("bist", "AAA.IS", st, bo)]
+    text = scanner.format_scan(rows, 0, "bist", previous=set(), market_state=(False, "aşırı ısınmış"))
     assert "AAA 100.00₺ · stop %-5.3 · ilk direnç %+15.0 · R/R 1:3.0 🆕" in text
-    assert "🆕" not in scanner.format_scan([("bist", "AAA.IS", st)], 0, "bist", previous={"AAA.IS"})
+    assert "KIRILIM" in text and "AAA 100.00₺ · stop %-8.0" in text and "bekletiliyor" in text
+    assert "🆕" not in scanner.format_scan(rows, 0, "bist", previous={"G:AAA.IS", "K:AAA.IS"})
 
 
 def test_zero_volume_does_not_crash():
@@ -129,3 +132,46 @@ def test_zero_volume_does_not_crash():
     st = strategy.evaluate(c)
     assert st.verdict in strategy.LABELS
     backtest.simulate(c)
+
+
+def test_regime_detection():
+    up = make_candles([100.0 + i for i in range(300)])
+    P = strategy.Prepared(up)
+    assert strategy.regime_at(P, 299) == "yukselen"
+    down = make_candles([400.0 - i for i in range(300)])
+    assert strategy.regime_at(strategy.Prepared(down), 299) == "dusen"
+    flat = make_candles([100 + 2 * math.sin(i) for i in range(300)])
+    assert strategy.regime_at(strategy.Prepared(flat), 299) == "yatay"
+    assert "Düşen trend" in strategy.regime_line("dusen") and "hesaplanamadı" in strategy.regime_line(None)
+
+
+def test_market_filter():
+    c = make_candles(wavy_uptrend(500))
+    hot = make_candles([100.0 * 1.004 ** i for i in range(500)])      # endeks hızlı yükselmiş (>%14 / 3 ay)
+    calm = make_candles([100 + 1.5 * math.sin(i * 2.1) for i in range(500)])   # yönsüz, gürültülü
+    P_hot = strategy.Prepared(c, hot, market_filter=True)
+    ok, detail = strategy.market_at(P_hot, 499)
+    assert not ok and "aşırı ısınmış" in detail and "yükseliş" in detail
+    assert strategy.market_at(strategy.Prepared(c, calm, market_filter=True), 499)[0]
+    # filtre kapalıyken "piyasa" kararı hiç çıkmaz; açıkken "uygun" yerine "piyasa" çıkar
+    P_off = strategy.Prepared(c, hot)
+    for i in range(250, 500):
+        a, b = strategy.setup_at(P_off, i), strategy.setup_at(P_hot, i)
+        assert a.verdict != "piyasa"
+        if a.verdict == "uygun":
+            assert b.verdict == "piyasa"
+
+
+def test_breakout():
+    base = [100.0 + 0.3 * i + 3 * math.sin(i / 4) for i in range(300)]
+    c = make_candles(base)
+    c["c"][-1] = c["o"][-1] = max(c["h"][:-1]) * 1.05            # 55 günlük zirvenin üstü
+    c["h"][-1] = c["c"][-1] * 1.01
+    c["v"][-1] = 3000.0                                           # hacim 3 kat
+    b = strategy.evaluate_breakout(c)
+    assert b.ok and b.regime == "yukselen" and b.stop < b.price
+    assert "KIRILIM SİNYALİ VAR" in strategy.format_breakout("X", "₺", b)
+    c["v"][-1] = 1000.0                                           # hacimsiz: sinyal yok
+    assert not strategy.evaluate_breakout(c).ok
+    trades = backtest.simulate(make_candles(wavy_uptrend(600)), kind="kirilim")
+    assert all(t["reason"] in ("stop", "iz stop", "süre", "açık") for t in trades)

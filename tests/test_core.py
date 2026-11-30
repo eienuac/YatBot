@@ -209,7 +209,8 @@ def test_alim_tara_backtest_commands(store):
     assert "BTC" in out and "THYAO" in out and "❔ THYAO" in out
     with pytest.raises(UserError):
         cmd_tara(store, d, [])                    # takip listesi boş
-    assert "stratejisi backtest" in cmd_backtest(store, d, ["BTC"])
+    out = cmd_backtest(store, d, ["BTC"])
+    assert "strateji backtest" in out and "Geri çekilme" in out and "Kırılım" in out
     assert "koşul backtest" in cmd_backtest(store, d, ["BTC", "rsi<40"])
     with pytest.raises(UserError):
         cmd_backtest(store, d, ["BTC", "rsi<30@4h"])

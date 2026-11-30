@@ -6,7 +6,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from data import fmt
-from indicators import atr_series, macd_series, pivots, rsi_series, sma_series, stoch_series
+from indicators import (adx_series, atr_series, macd_series, pivots, prev_max_series, rsi_series,
+                        sma_series, stoch_series)
 
 PIVOT_K = 5          # tepe/dip için iki yanda bakılan mum sayısı
 SR_LOOKBACK = 250    # destek/direnç için geriye bakılan mum (~1 yıl)
@@ -22,6 +23,25 @@ TRAIL_ATR = 2.5              # çıkış: iz süren stop = en yüksek kapanış 
 MAX_HOLD = 60                # en fazla kaç gün pozisyonda kalınır (backtest)
 RS_DAYS = 63                 # göreceli güç: son ~3 ay
 
+# ---- piyasa filtresi (sadece BIST, endeks = BIST 100) ----
+# 4 yıllık testte bu iki durumda geri çekilme sinyalleri tutarlı şekilde kötü sonuç verdi.
+MKT_MAX_MOM = 0.144          # BIST 100 son 3 ayda en fazla %14.4 yükselmiş olmalı
+MKT_MAX_ADX = 29.1           # BIST 100 ADX(14) en fazla 29.1 (aşırı tek yönlü piyasa değil)
+
+# ---- kırılım stratejisi (sadece yükselen trendde) ----
+BO_LOOKBACK = 55             # son 55 günün en yüksek fiyatı aşılmalı
+BO_VOL = 1.5                 # hacim, 20 günlük ortalamanın en az 1.5 katı
+BO_STOP_ATR = 2.0            # başlangıç stopu = kapanış - 2 ATR
+
+PARTIAL_R = 1.5              # kısmi kâr: fiyat giriş + 1.5 x risk'e gelince yarısını sat
+
+REGIMES = {
+    "yukselen": ("📈 Yükselen trend", "Testlerde işe yarayan: geri çekilme ve kırılım."),
+    "yatay": ("↔️ Yatay piyasa", "Testlerde hiçbir alım stratejisi bu grafikte belirgin avantaj sağlamadı."),
+    "karisik": ("🔀 Karışık", "Trend zayıf veya yön değiştiriyor; sinyaller daha az güvenilir."),
+    "dusen": ("📉 Düşen trend", "Testlerde hiçbir alım stratejisi güvenilir çıkmadı; beklemek daha iyi."),
+}
+
 
 def _day(ts):
     return datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
@@ -30,13 +50,17 @@ def _day(ts):
 class Prepared:
     """Göstergeleri tüm seri için bir kez hesaplar (hepsi nedenseldir: i. değer sadece <=i kullanır).
     bench: karşılaştırma için endeks mumları (BIST için XU100, kripto için BTC)."""
-    def __init__(self, c, bench=None):
+    def __init__(self, c, bench=None, market_filter=False):
         self.c = c
         self.bench = None
         if bench and bench.get("c"):
             days = [_day(t) for t in bench["t"]]
-            self.bench = (days, bench["c"], {d: k for k, d in enumerate(days)})
+            b_adx = adx_series(bench["h"], bench["l"], bench["c"])[0] if bench.get("h") else None
+            self.bench = (days, bench["c"], {d: k for k, d in enumerate(days)}, b_adx)
+        self.market_filter = market_filter and self.bench is not None
         h, l, cl, v = c["h"], c["l"], c["c"], c["v"]
+        self.adx, self.pdi, self.mdi = adx_series(h, l, cl)
+        self.hh = prev_max_series(h, BO_LOOKBACK)
         self.ma50, self.ma200 = sma_series(cl, 50), sma_series(cl, 200)
         self.rsi = rsi_series(cl)
         self.atr = atr_series(h, l, cl)
@@ -79,7 +103,7 @@ def rel_strength(P: Prepared, i: int):
     """(hisse getirisi, endeks getirisi) son RS_DAYS mumda, hesaplanamazsa None."""
     if P.bench is None or i < RS_DAYS:
         return None
-    days, bc, pos = P.bench
+    days, bc, pos, _ = P.bench
     k = pos.get(_day(P.c["t"][i]))
     if k is None or k < RS_DAYS:
         return None
@@ -97,15 +121,51 @@ class Setup:
     stop: float | None = None
     target: float | None = None
     rr: float | None = None
+    regime: str | None = None
+    market: tuple | None = None   # (uygun mu, açıklama) - piyasa filtresi
 
 
 LABELS = {
     "uygun": "✅ ALIMA UYGUN (kurallara göre)",
     "teyit": "🟡 KURULUM HAZIR · dönüş teyidi bekleniyor",
     "izle": "🟠 İZLEMEDE · 1 ana şart eksik",
+    "piyasa": "🟡 KURALLAR TAMAM · piyasa filtresi 'bekle' diyor",
     "yok": "❌ ALIMA UYGUN DEĞİL",
     "veri": "❔ Yeterli veri yok (en az ~210 günlük geçmiş gerekir)",
 }
+
+
+def regime_at(P: Prepared, i: int):
+    """Grafik türü: yukselen / dusen / yatay / karisik (veya None)."""
+    cl = P.c["c"]
+    ma50, ma200, adx = P.ma50[i], P.ma200[i], P.adx[i]
+    if None in (ma50, ma200, adx):
+        return None
+    if cl[i] > ma200 and ma50 > ma200 and adx >= 20 and P.pdi[i] > P.mdi[i]:
+        return "yukselen"
+    if cl[i] < ma200 and ma50 < ma200 and adx >= 20 and P.mdi[i] > P.pdi[i]:
+        return "dusen"
+    return "yatay" if adx < 20 else "karisik"
+
+
+def market_at(P: Prepared, i: int):
+    """Piyasa filtresi: (uygun mu, açıklama) veya hesaplanamazsa None."""
+    if P.bench is None:
+        return None
+    days, bc, pos, badx = P.bench
+    k = pos.get(_day(P.c["t"][i]))
+    if k is None or k < RS_DAYS or badx is None or badx[k] is None:
+        return None
+    mom, adx = bc[k] / bc[k - RS_DAYS] - 1, badx[k]
+    problems = []
+    if mom > MKT_MAX_MOM:
+        problems.append(f"BIST 100 son 3 ayda %{mom * 100:+.1f} yükselmiş (sınır %{MKT_MAX_MOM * 100:.0f}) → aşırı ısınmış")
+    if adx > MKT_MAX_ADX:
+        yon = "düşüş" if mom < 0 else "yükseliş"
+        problems.append(f"BIST 100 sert bir {yon} trendinde (ADX {adx:.1f}, sınır {MKT_MAX_ADX:g}; son 3 ay %{mom * 100:+.1f})")
+    if problems:
+        return False, " · ".join(problems)
+    return True, f"BIST 100 son 3 ay %{mom * 100:+.1f}, ADX {adx:.1f} · normal"
 
 
 def setup_at(P: Prepared, i: int) -> Setup:
@@ -180,14 +240,74 @@ def setup_at(P: Prepared, i: int) -> Setup:
         verdict = "izle"
     else:
         verdict = "yok"
-    return Setup(verdict, price, checks, sup, res, stop, target, rr)
+    market = market_at(P, i) if P.market_filter else None
+    if verdict in ("uygun", "teyit") and market is not None and not market[0]:
+        verdict = "piyasa"
+    return Setup(verdict, price, checks, sup, res, stop, target, rr, regime_at(P, i), market)
 
 
-def evaluate(c, bench=None) -> Setup:
-    """Son mum için kurulum."""
+@dataclass
+class Breakout:
+    ok: bool
+    price: float
+    stop: float | None
+    checks: list
+    regime: str | None
+
+
+def breakout_at(P: Prepared, i: int) -> Breakout:
+    """Kırılım: yükselen trendde, son 55 günün zirvesi yüksek hacimle aşıldı."""
+    c, price = P.c, P.c["c"][i]
+    reg, hh, va, atr = regime_at(P, i), P.hh[i], P.vavg[i - 1] if i > 0 else None, P.atr[i]
+    if None in (hh, atr) or not va:
+        return Breakout(False, price, None, [], reg)
+    checks = [
+        Check("Grafik yükselen trendde", reg == "yukselen", REGIMES.get(reg, ("-",))[0], True),
+        Check(f"Son {BO_LOOKBACK} günün zirvesi aşıldı", price > hh,
+              f"Zirve {fmt(hh)} · kapanış {fmt(price)} (%{(price / hh - 1) * 100:+.1f})", True),
+        Check(f"Hacim ortalamanın ≥{BO_VOL:g} katı", c["v"][i] >= BO_VOL * va,
+              f"Hacim ortalamanın {c['v'][i] / va:.1f} katı", True),
+    ]
+    ok = all(x.ok for x in checks)
+    return Breakout(ok, price, price - BO_STOP_ATR * atr, checks, reg)
+
+
+def evaluate_breakout(c, bench=None) -> Breakout:
+    if len(c["c"]) <= WARMUP:
+        return Breakout(False, c["c"][-1] if c["c"] else 0.0, None, [], None)
+    return breakout_at(Prepared(c, bench), len(c["c"]) - 1)
+
+
+def regime_line(reg):
+    if reg not in REGIMES:
+        return "Grafik türü: hesaplanamadı (veri yetersiz)"
+    label, note = REGIMES[reg]
+    return f"Grafik türü: {label}\n   {note}"
+
+
+def format_breakout(name, u, b: Breakout, live_price=None) -> str:
+    out = [f"🚀 {name} · kırılım analizi (günlük)", "", regime_line(b.regime), ""]
+    if not b.checks:
+        return "\n".join(out + ["❔ Yeterli veri yok."])
+    out.append("✅ KIRILIM SİNYALİ VAR (kurallara göre)" if b.ok else "❌ Kırılım sinyali yok")
+    out += [""] + [f"{'✅' if x.ok else '❌'} {x.name}\n     {x.detail}" for x in b.checks]
+    if b.ok and b.stop:
+        out += ["", "📐 Kurallara göre plan",
+                f"Başlangıç stopu: {fmt(b.stop)}{u} (%{(b.stop / b.price - 1) * 100:+.1f}, kapanış − {BO_STOP_ATR:g} ATR)",
+                f"Çıkış: iz süren stop · en yüksek kapanışın {TRAIL_ATR:g} ATR altı",
+                "Aldıysan /pozisyon ile ekle."]
+    out += ["", f"➡️ Fiyat: {fmt(live_price or b.price)}{u}",
+            "ℹ️ Kırılım sadece yükselen trendde test edildi (4 yılda kazanma ~%43). "
+            "Yatay/karışık grafiklerde zarar ettirdi.",
+            "⚠️ Kural tabanlı bir kontrol listesidir, yatırım tavsiyesi değildir."]
+    return "\n".join(out)
+
+
+def evaluate(c, bench=None, market_filter=False) -> Setup:
+    """Son mum için kurulum. market_filter: BIST için piyasa filtresini uygula."""
     if len(c["c"]) <= WARMUP:
         return Setup("veri", c["c"][-1] if c["c"] else 0.0)
-    return setup_at(Prepared(c, bench), len(c["c"]) - 1)
+    return setup_at(Prepared(c, bench, market_filter), len(c["c"]) - 1)
 
 
 def trail_stop(c, entry_idx, initial_stop, upto=None):
@@ -213,9 +333,15 @@ def levels(c, n=3):
 
 
 def format_setup(name, u, st: Setup, live_price=None) -> str:
-    out = [f"🎯 {name} · alım kurulumu analizi (günlük)", "", LABELS[st.verdict]]
+    out = [f"🎯 {name} · geri çekilme analizi (günlük)", "", regime_line(st.regime), "", LABELS[st.verdict]]
     if st.verdict == "veri":
         return "\n".join(out)
+    if st.market is not None:
+        ok, detail = st.market
+        out.append(f"{'✅' if ok else '❌'} Piyasa filtresi: {detail}")
+        if not ok:
+            out.append("   Piyasa bu kadar sert tek yönlü hareket ederken geri çekilme sinyalleri 4 yıllık testte "
+                       "sık başarısız oldu; beklemek daha iyi.")
     req = [x for x in st.checks if x.required]
     conf = [x for x in st.checks if not x.required and not x.info]
     info = [x for x in st.checks if x.info]
@@ -230,7 +356,7 @@ def format_setup(name, u, st: Setup, live_price=None) -> str:
     out += [f"Direnç: {fmt(x['price'])}{u} ({x['touches']} temas)" for x in reversed(st.resistances[:3])]
     out.append(f"➡️ Fiyat: {fmt(live_price or st.price)}{u}")
     out += [f"Destek: {fmt(x['price'])}{u} ({x['touches']} temas)" for x in st.supports[:3]]
-    if st.verdict in ("uygun", "teyit") and st.stop:
+    if st.verdict in ("uygun", "teyit", "piyasa") and st.stop:
         risk = (st.price / st.stop - 1) * 100
         out += ["", "📐 Kurallara göre plan",
                 f"Başlangıç stopu: {fmt(st.stop)}{u} (%-{risk:.1f}, desteğin 0.5 ATR altı)",

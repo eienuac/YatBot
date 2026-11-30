@@ -7,7 +7,7 @@ import time
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
-from telegram import Update
+from telegram import BotCommand, Update
 from telegram.constants import ChatAction
 from telegram.ext import Application, CommandHandler, ContextTypes
 
@@ -205,16 +205,46 @@ async def send_report(update, ctx, report_fn, sym, caption):
     await update.message.reply_text(text)
 
 
+MENU = [
+    ("yardim", "Tüm komutlar ve örnekler"),
+    ("firsat", "Piyasayı tara: geri çekilme + kırılım fırsatları"),
+    ("alim", "Geri çekilme analizi + grafik · /alim THYAO"),
+    ("kirilim", "Kırılım analizi + grafik · /kirilim THYAO"),
+    ("check", "Tüm göstergeler + grafik · /check BTC"),
+    ("backtest", "Stratejinin geçmiş performansı · /backtest THYAO"),
+    ("pozisyon", "Pozisyon ekle, stopu bot takip etsin · /pozisyon THYAO 330"),
+    ("pozisyonlar", "Açık pozisyonların durumu"),
+    ("kapat", "Pozisyonu takipten çıkar · /kapat 1"),
+    ("fiyat", "Anlık fiyat · /fiyat BTC THYAO"),
+    ("alarm", "Fiyat alarmı · /alarm BTC > 100000"),
+    ("kosul", "Kombine alarm · /kosul BTC rsi<30 fiyat>ma200"),
+    ("liste", "Alarmlar"),
+    ("sil", "Alarm sil · /sil 3"),
+    ("takip", "Takip listesine ekle · /takip BTC THYAO"),
+    ("ozet", "Günlük özet · /ozet 09:00"),
+    ("tara", "Takip listesini tara"),
+]
+
+
+async def post_init(app: Application):
+    """Telegram'da '/' yazınca çıkan komut menüsünü ayarlar."""
+    try:
+        await app.bot.set_my_commands([BotCommand(n, d) for n, d in MENU])
+    except Exception:
+        log.warning("Komut menüsü ayarlanamadı (önemli değil).")
+
+
 def main():
     if not TOKEN:
         raise SystemExit("TELEGRAM_TOKEN eksik. .env dosyasını doldur (bkz. .env.example).")
-    app = Application.builder().token(TOKEN).build()
+    app = Application.builder().token(TOKEN).post_init(post_init).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler(["yardim", "help"], yardim))
     app.add_handler(CommandHandler("ozet", ozet))
     app.add_handler(CommandHandler(["check", "analiz"], photo_handler(c.check_report, "/check THYAO", "son 180 gün")))
     app.add_handler(CommandHandler("firsat", firsat))
     app.add_handler(CommandHandler("alim", photo_handler(c.alim_report, "/alim THYAO", "destek/direnç ve kurulum")))
+    app.add_handler(CommandHandler("kirilim", photo_handler(c.kirilim_report, "/kirilim THYAO", "kırılım analizi")))
     for name, fn in {"alarm": c.cmd_alarm, "degisim": c.cmd_degisim, "rsi": c.cmd_rsi,
                      "kesisim": c.cmd_kesisim, "liste": c.cmd_liste, "sil": c.cmd_sil,
                      "fiyat": c.cmd_fiyat, "kosul": c.cmd_kosul, "pozisyon": c.cmd_pozisyon, "pozisyonlar": c.cmd_pozisyonlar,

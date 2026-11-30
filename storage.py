@@ -46,6 +46,8 @@ class Position:
     last_day: str         # stop hesabına katılan son kapanmış günlük mum (YYYY-MM-DD)
     alerted: bool = False  # stop bildirimi gönderildi mi
     last_sync: float = 0.0
+    partial: bool = False       # kısmi kâr bildirimi istendi mi
+    partial_done: bool = False  # kısmi kâr bildirimi gönderildi mi
 
 
 class Store:
@@ -53,6 +55,10 @@ class Store:
         self.path = path
         with self._c() as c:
             c.executescript(SCHEMA)
+            cols = {r[1] for r in c.execute("PRAGMA table_info(positions)")}
+            for col in ("partial", "partial_done"):  # eski veritabanlarını güncelle
+                if col not in cols:
+                    c.execute(f"ALTER TABLE positions ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
 
     def _c(self):
         # Her işlemde yeni bağlantı: bot ve arka plan işi farklı thread'lerde güvenle çalışır
@@ -90,21 +96,22 @@ class Store:
     def add_position(self, p: "Position") -> int:
         with self._c() as c:
             return c.execute(
-                "INSERT INTO positions(market,symbol,entry,initial_stop,stop,high_close,last_day,opened)"
-                " VALUES(?,?,?,?,?,?,?,?)",
+                "INSERT INTO positions(market,symbol,entry,initial_stop,stop,high_close,last_day,opened,partial)"
+                " VALUES(?,?,?,?,?,?,?,?,?)",
                 (p.market, p.symbol, p.entry, p.initial_stop, p.stop, p.high_close, p.last_day,
-                 time.time())).lastrowid
+                 time.time(), int(p.partial))).lastrowid
 
     def positions(self) -> list["Position"]:
         with self._c() as c:
             rows = c.execute("SELECT id,market,symbol,entry,initial_stop,stop,high_close,last_day,"
-                             "alerted,last_sync FROM positions ORDER BY id").fetchall()
-        return [Position(*r[:8], bool(r[8]), r[9]) for r in rows]
+                             "alerted,last_sync,partial,partial_done FROM positions ORDER BY id").fetchall()
+        return [Position(*r[:8], bool(r[8]), r[9], bool(r[10]), bool(r[11])) for r in rows]
 
     def save_position(self, p: "Position"):
         with self._c() as c:
-            c.execute("UPDATE positions SET stop=?, high_close=?, last_day=?, alerted=?, last_sync=? WHERE id=?",
-                      (p.stop, p.high_close, p.last_day, int(p.alerted), p.last_sync, p.id))
+            c.execute("UPDATE positions SET stop=?, high_close=?, last_day=?, alerted=?, last_sync=?, partial_done=?"
+                      " WHERE id=?", (p.stop, p.high_close, p.last_day, int(p.alerted), p.last_sync,
+                                      int(p.partial_done), p.id))
 
     def delete_position(self, pid: int) -> "Position | None":
         p = next((x for x in self.positions() if x.id == pid), None)

@@ -110,3 +110,33 @@ def test_commands(store):
     assert "%+10.0" in cmd_kapat(store, d, ["1", "110"])
     with pytest.raises(UserError):
         cmd_kapat(store, d, ["1"])
+
+
+def test_partial_profit_alert(store):
+    f = Fake([100.0] * 30)
+    now = f.c["t"][-1] + DAY
+    p = positions.open_position(store, f, "bist", "TEST.IS", 100.0, 96.0, now, partial=True)
+    assert positions.partial_target(p) == 106.0                   # 100 + 1.5 x 4
+    f.price_now = 105.0
+    assert positions.run_positions(store, f, now + 60) == []
+    f.price_now = 106.5
+    msgs = positions.run_positions(store, f, now + 120)
+    assert len(msgs) == 1 and "YARISINI" in msgs[0]
+    assert positions.run_positions(store, f, now + 180) == []     # bir kez
+    assert "yarısı satıldı" in positions.status_text(store, f)
+
+
+def test_old_database_migrates(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "old.db")
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE positions(id INTEGER PRIMARY KEY AUTOINCREMENT, market TEXT NOT NULL, "
+                "symbol TEXT NOT NULL, entry REAL NOT NULL, initial_stop REAL NOT NULL, stop REAL NOT NULL, "
+                "high_close REAL NOT NULL, last_day TEXT NOT NULL, opened REAL NOT NULL, "
+                "alerted INTEGER NOT NULL DEFAULT 0, last_sync REAL NOT NULL DEFAULT 0)")
+    con.execute("INSERT INTO positions(market,symbol,entry,initial_stop,stop,high_close,last_day,opened) "
+                "VALUES('bist','X.IS',10,9,9,10,'2026-01-01',0)")
+    con.commit(); con.close()
+    s = Store(path)                                               # eski pozisyon silinmeden yeni sütunlar eklenir
+    p = s.positions()[0]
+    assert p.symbol == "X.IS" and p.partial is False

@@ -244,3 +244,38 @@ def pivots(high, low, k=5):
         if low[j] == min(low[j - k:j + k + 1]):
             out.append((j, "L", low[j]))
     return out
+
+
+def adx_series(high, low, close, n=14):
+    """(ADX, +DI, -DI) serileri (Wilder). ADX trendin gücü, DI'lar yönü."""
+    N = len(close)
+    adx, pdi, mdi = [None] * N, [None] * N, [None] * N
+    if N < 2 * n + 2:
+        return adx, pdi, mdi
+    tr, pdm, mdm = [0.0] * N, [0.0] * N, [0.0] * N
+    for i in range(1, N):
+        up, dn = high[i] - high[i - 1], low[i - 1] - low[i]
+        pdm[i] = up if up > dn and up > 0 else 0.0
+        mdm[i] = dn if dn > up and dn > 0 else 0.0
+        tr[i] = max(high[i] - low[i], abs(high[i] - close[i - 1]), abs(low[i] - close[i - 1]))
+    a, p, m = sum(tr[1:n + 1]), sum(pdm[1:n + 1]), sum(mdm[1:n + 1])
+    dxs = []
+    for i in range(n, N):
+        if i > n:
+            a, p, m = a - a / n + tr[i], p - p / n + pdm[i], m - m / n + mdm[i]
+        pd_, md_ = (100 * p / a, 100 * m / a) if a else (0.0, 0.0)
+        pdi[i], mdi[i] = pd_, md_
+        dxs.append(100 * abs(pd_ - md_) / (pd_ + md_) if pd_ + md_ else 0.0)
+        if len(dxs) == n:
+            adx[i] = sum(dxs) / n
+        elif len(dxs) > n:
+            adx[i] = (adx[i - 1] * (n - 1) + dxs[-1]) / n
+    return adx, pdi, mdi
+
+
+def prev_max_series(xs, n):
+    """i. eleman: önceki n değerin (bugün hariç) en büyüğü."""
+    out = [None] * len(xs)
+    for i in range(n, len(xs)):
+        out[i] = max(xs[i - n:i])
+    return out

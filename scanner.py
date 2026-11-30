@@ -74,16 +74,20 @@ def _crypto_one(data, sym):
 
 # ---------------- tarama ----------------
 def scan(data, scope="hepsi", extra=()):
-    """[(market, sembol, Setup)] ve alınamayan sayısı döner. extra: takip listesi (market, sembol)."""
+    """[(market, sembol, Setup, Breakout)], alınamayan sayısı ve piyasa filtresi durumu döner.
+    extra: takip listesi (market, sembol)."""
     markets = SCOPES[scope]
-    results, failed = [], 0
+    results, failed, market_state = [], 0, None
     if "bist" in markets:
         syms = sorted(set(s + ".IS" for s in BIST_UNIVERSE) | {s for m, s in extra if m == "bist"})
         got = bist_batch(syms + ["XU100.IS"])
-        bench = got.pop("XU100.IS", None)  # göreceli güç için BIST 100
+        bench = got.pop("XU100.IS", None)  # göreceli güç ve piyasa filtresi için BIST 100
         failed += len(syms) - len(got)
         for s, c in got.items():
-            results.append(("bist", s, strategy.evaluate(c, bench)))
+            st = strategy.evaluate(c, bench, market_filter=True)
+            if st.market is not None:
+                market_state = st.market
+            results.append(("bist", s, st, strategy.evaluate_breakout(c)))
     if "crypto" in markets:
         syms = sorted(set(crypto_universe(data)) | {s for m, s in extra if m == "crypto"})
         with ThreadPoolExecutor(max_workers=8) as ex:
@@ -93,11 +97,19 @@ def scan(data, scope="hepsi", extra=()):
             if c is None or not c["c"]:
                 failed += 1
             else:
-                results.append(("crypto", s, strategy.evaluate(c, btc if s != "BTCUSDT" else None)))
-    return results, failed
+                results.append(("crypto", s, strategy.evaluate(c, btc if s != "BTCUSDT" else None),
+                                strategy.evaluate_breakout(c)))
+    return results, failed, market_state
 
 
-ORDER = {"uygun": 0, "teyit": 1, "izle": 2, "yok": 3, "veri": 4}
+ORDER = {"uygun": 0, "piyasa": 1, "teyit": 2, "izle": 3, "yok": 4, "veri": 5}
+
+
+def _rs(st):
+    rs = next((x for x in st.checks if x.info), None)
+    if rs is None:
+        return []
+    return ["💪 endeksten güçlü" if rs.ok else "🐢 endeksten zayıf"]
 
 
 def _line(market, sym, st, new):
@@ -111,37 +123,60 @@ def _line(market, sym, st, new):
         parts.append(f"R/R 1:{st.rr:.1f}")
     elif st.target is None and st.stop:
         parts.append("üstte direnç yok")
-    rs = next((x for x in st.checks if x.info), None)
-    if rs is not None:
-        parts.append("💪 endeksten güçlü" if rs.ok else "🐢 endeksten zayıf")
+    parts += _rs(st)
     return "• " + " · ".join(parts) + (" 🆕" if new else "")
 
 
-def format_scan(results, failed, scope, previous=()):
-    """Telegram mesajı. previous: önceki taramada 'uygun' olan semboller (🆕 işareti için)."""
+def _bo_line(market, sym, b, new):
+    u = unit(market, sym)
+    parts = [f"{display(sym)} {fmt(b.price)}{u}", f"stop %{(b.stop / b.price - 1) * 100:+.1f}"]
+    vol = next((x.detail for x in b.checks if "Hacim" in x.name), "")
+    if vol:
+        parts.append(vol.replace("Hacim ortalamanın", "hacim"))
+    return "• " + " · ".join(parts) + (" 🆕" if new else "")
+
+
+def format_scan(results, failed, scope, previous=(), market_state=None):
+    """Telegram mesajı. previous: önceki taramada sinyal veren anahtarlar (🆕 işareti için)."""
     by = {k: [] for k in ORDER}
-    for m, s, st in results:
+    for m, s, st, bo in results:
         by[st.verdict].append((m, s, st))
     for k in by:  # en iyi R/R önce
         by[k].sort(key=lambda x: -(x[2].rr or 99))
-    n_bist = sum(m == "bist" for m, _, _ in results)
-    n_cr = sum(m == "crypto" for m, _, _ in results)
+    bos = [(m, s, bo) for m, s, st, bo in results if bo.ok]
+    n_bist = sum(r[0] == "bist" for r in results)
+    n_cr = sum(r[0] == "crypto" for r in results)
+    regs = {}
+    for r in results:
+        regs[r[2].regime] = regs.get(r[2].regime, 0) + 1
     out = [f"🔎 Fırsat taraması · {datetime.now().strftime('%d.%m %H:%M')}",
-           f"Taranan: {n_bist} BIST + {n_cr} kripto" + (f" ({failed} veri alınamadı)" if failed else "")]
+           f"Taranan: {n_bist} BIST + {n_cr} kripto" + (f" ({failed} veri alınamadı)" if failed else ""),
+           "Grafik türleri: " + " · ".join(f"{strategy.REGIMES[k][0].split(' ')[0]} {regs.get(k, 0)}"
+                                          for k in strategy.REGIMES)]
+    if market_state is not None:
+        ok, detail = market_state
+        out.append(f"{'✅' if ok else '⚠️'} Piyasa filtresi (BIST): {detail}")
+        if not ok:
+            out.append("   BIST geri çekilme sinyalleri bekletiliyor.")
 
-    out += ["", f"✅ Alıma uygun ({len(by['uygun'])})"]
-    out += [_line(m, s, st, s not in previous) for m, s, st in by["uygun"]] or ["Şu an yok."]
+    out += ["", f"📉 GERİ ÇEKİLME · alıma uygun ({len(by['uygun'])})"]
+    out += [_line(m, s, st, "G:" + s not in previous) for m, s, st in by["uygun"]] or ["Şu an yok."]
+    out += ["", f"🚀 KIRILIM · yükselen trendde 55 günlük zirve + hacim ({len(bos)})"]
+    out += [_bo_line(m, s, b, "K:" + s not in previous) for m, s, b in bos] or ["Şu an yok."]
+    if by["piyasa"]:
+        out += ["", f"🟡 Kurallar tamam ama piyasa filtresi 'bekle' diyor ({len(by['piyasa'])})"]
+        out += [_line(m, s, st, False) for m, s, st in by["piyasa"]]
     out += ["", f"🟡 Kurulum hazır, teyit bekliyor ({len(by['teyit'])})"]
     out += [_line(m, s, st, False) for m, s, st in by["teyit"]] or ["Şu an yok."]
     if by["izle"]:
         out += ["", f"🟠 1 şart eksik ({len(by['izle'])})"]
-        for m, s, st in by["izle"][:12]:
+        for m, s, st in by["izle"][:10]:
             miss = next(x.name for x in st.checks if x.required and not x.ok)
             out.append(f"• {display(s)} · eksik: {miss}")
-        if len(by["izle"]) > 12:
-            out.append(f"… ve {len(by['izle']) - 12} tane daha")
+        if len(by["izle"]) > 10:
+            out.append(f"… ve {len(by['izle']) - 10} tane daha")
     out += ["", f"❌ Uygun değil: {len(by['yok'])} · ❔ veri yetersiz: {len(by['veri'])}",
-            "Detay ve grafik için /alim SEMBOL",
+            "Detay ve grafik: /alim SEMBOL · /kirilim SEMBOL",
             "⚠️ Kural tabanlı tarama, yatırım tavsiyesi değildir. BIST ~15 dk gecikmeli."]
     text = "\n".join(out)
     return text if len(text) < 4000 else text[:3950] + "\n… (mesaj kısaltıldı)"
@@ -150,10 +185,12 @@ def format_scan(results, failed, scope, previous=()):
 def run_scan(store, data, scope="hepsi"):
     """Taramayı yapar, sonucu biçimlendirir, 'uygun' listesini sonraki karşılaştırma için kaydeder."""
     t0 = time.time()
-    results, failed = scan(data, scope, extra=store.watchlist())
+    results, failed, market_state = scan(data, scope, extra=store.watchlist())
     key = f"last_scan_{scope}"
     previous = set(json.loads(store.get(key, "[]")))
-    text = format_scan(results, failed, scope, previous)
-    store.set(key, json.dumps(sorted(s for _, s, st in results if st.verdict == "uygun")))
+    text = format_scan(results, failed, scope, previous, market_state)
+    now = [f"G:{s}" for _, s, st, bo in results if st.verdict == "uygun"]
+    now += [f"K:{s}" for _, s, st, bo in results if bo.ok]
+    store.set(key, json.dumps(sorted(now)))
     log.info("Tarama (%s) %.1f sn sürdü", scope, time.time() - t0)
     return text

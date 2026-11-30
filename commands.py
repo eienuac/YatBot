@@ -14,41 +14,41 @@ class UserError(Exception):
     """Kullanıcıya gösterilecek hata."""
 
 
-HELP = """📋 Komutlar
+HELP = """📋 KOMUTLAR
 
-🔔 Alarmlar
-/alarm BTC > 100000 — fiyat eşiği (yön yazmazsan otomatik seçilir)
-/alarm THYAO < 300
-/degisim BTC -5 1h — 1 saatte %5 düşerse (pencere: 1h, 4h, 24h)
-/degisim THYAO 3 24h — 24 saatte %3 yükselirse
-/rsi BTC < 30 4h — RSI(14) eşiği (mum: 5m, 15m, 1h, 4h, 1d)
-/kesisim BTC 50 200 1d — hareketli ortalama kesişimi
-/kosul BTC rsi<30 fiyat>ma200 — birden fazla koşul (hepsi sağlanınca)
-/kosul THYAO rsi<35@4h macd>0 hacim>1.5
-/gostergeler — /kosul'da kullanılabilecek göstergeler
-/liste — alarmlar   /sil 3 — alarm sil   /sil hepsi
-
-🔍 Analiz
-/check THYAO — grafik + tüm göstergelerin özeti
-/alim THYAO — alım kurulumu kontrolü (trend + destek + RSI + R/R)
-/firsat — piyasayı tara, alıma uygun olanları listele (bist / kripto)
+🔎 Fırsat bulma
+/firsat — 77 BIST hissesi + 40 coin tara (geri çekilme + kırılım)
+/firsat bist · /firsat kripto — sadece birini tara
 /firsat otomatik 18:30 — her gün otomatik tara · /firsat kapat
-/tara — sadece takip listesini tara
+/tara — sadece takip listeni tara
+
+🔍 Tek hisse analizi (grafikli)
+/alim THYAO — geri çekilme kurulumu: 5 şart + teyit + piyasa filtresi + grafik türü
+/kirilim THYAO — kırılım: yükselen trendde 55 günlük zirve + hacim
+/check THYAO — tüm göstergeler, destek/direnç, grafik türü
+/backtest THYAO — iki stratejinin son ~4 yıllık sonucu
+/backtest THYAO rsi<30 fiyat>ma200 — kendi koşullarını test et
 
 📂 Pozisyon takibi (iz süren stop)
-/pozisyon THYAO 330 — aldığın pozisyonu ekle (stop otomatik)
+/pozisyon THYAO 330 — aldığını ekle, stop otomatik
 /pozisyon THYAO 330 318 — stopu kendin belirle
+/pozisyon THYAO 330 kismi — 1.5R'de "yarısını sat" bildirimi de gelsin
 /pozisyonlar — durum · /kapat 1 [satış fiyatı] — takipten çıkar
-/backtest THYAO — /alim stratejisinin geçmiş performansı
-/backtest THYAO rsi<30 fiyat>ma200 — koşulların geçmiş performansı
+
+🔔 Alarmlar
+/alarm BTC > 100000 — fiyat eşiği
+/degisim BTC -5 1h — 1 saatte %5 düşüş (1h, 4h, 24h)
+/rsi THYAO < 30 4h — RSI eşiği
+/kesisim BTC 50 200 1d — ortalama kesişimi
+/kosul BTC rsi<30 fiyat>ma200 — birden fazla koşul · /gostergeler
+/liste — alarmlar · /sil 3 · /sil hepsi
 
 📊 Takip ve özet
-/fiyat BTC — anlık fiyat
-/takip BTC ETH THYAO — özet listesine ekle   /cikar BTC
-/ozet — özeti şimdi gönder
-/ozet 09:00 — her gün bu saatte gönder   /ozet kapat
+/fiyat BTC THYAO — anlık fiyat
+/takip BTC THYAO — listeye ekle · /cikar BTC
+/ozet — özet şimdi · /ozet 09:00 — her gün · /ozet kapat
 
-Kripto: BTC, ETH, SOL… (USDT paritesi) · BIST: THYAO, ASELS…
+Kripto: BTC, ETH, SOL… · BIST: THYAO, ASELS…
 ⚠️ Yatırım tavsiyesi değildir, veriler gecikmeli/hatalı olabilir."""
 
 OPS = {">": ">", ">=": ">", "ust": ">", "üst": ">", "<": "<", "<=": "<", "alt": "<"}
@@ -275,13 +275,27 @@ def bench_for(data, market, symbol, n=analysis.LOOKBACK):
 def alim_report(data, text):
     market, symbol = _resolve(data, text)
     d1 = data.candles(market, symbol, "1d", analysis.LOOKBACK)
-    st = strategy.evaluate(d1, bench_for(data, market, symbol))
+    st = strategy.evaluate(d1, bench_for(data, market, symbol), market_filter=(market == "bist"))
     name, u = display(symbol), unit(market, symbol)
     body = strategy.format_setup(name, u, st, data.price(market, symbol))
     if market == "bist":
         body += "\nℹ️ BIST verisi ~15 dk gecikmeli."
-    marks = {"Stop": st.stop} if st.verdict in ("uygun", "teyit") else None
+    marks = {"Stop": st.stop} if st.verdict in ("uygun", "teyit", "piyasa") else None
     png = analysis.chart(d1, f"{name} · {strategy.LABELS[st.verdict].split(' ', 1)[1]}", marks=marks) if len(d1["c"]) >= 30 else None
+    return body, png, name
+
+
+def kirilim_report(data, text):
+    market, symbol = _resolve(data, text)
+    d1 = data.candles(market, symbol, "1d", analysis.LOOKBACK)
+    b = strategy.evaluate_breakout(d1)
+    name, u = display(symbol), unit(market, symbol)
+    body = strategy.format_breakout(name, u, b, data.price(market, symbol))
+    if market == "bist":
+        body += "\nℹ️ BIST verisi ~15 dk gecikmeli."
+    marks = {"Stop": b.stop} if b.ok else None
+    title = f"{name} · {'KIRILIM SİNYALİ' if b.ok else 'kırılım yok'}"
+    png = analysis.chart(d1, title, marks=marks) if len(d1["c"]) >= 30 else None
     return body, png, name
 
 
@@ -289,24 +303,30 @@ def cmd_tara(store, data, args):
     targets = [_resolve(data, a) for a in args[:15]] if args else store.watchlist()
     if not targets:
         raise UserError("Takip listen boş. /takip BTC THYAO ile ekle veya /tara BTC THYAO yaz.")
-    order = ["uygun", "teyit", "izle", "yok", "veri"]
+    order = ["uygun", "piyasa", "teyit", "izle", "yok", "veri"]
     rows = []
     benches = {}
     for market, symbol in targets:
         try:
             if market not in benches:
                 benches[market] = bench_for(data, market, None)
-            st = strategy.evaluate(data.candles(market, symbol, "1d", analysis.LOOKBACK), benches[market])
+            d1 = data.candles(market, symbol, "1d", analysis.LOOKBACK)
+            st = strategy.evaluate(d1, benches[market], market_filter=(market == "bist"))
+            bo = strategy.evaluate_breakout(d1)
         except Exception:
             rows.append((len(order), f"⚠️ {display(symbol)}: veri alınamadı"))
             continue
         missing = [x.name for x in st.checks if x.required and not x.ok]
         extra = f" · eksik: {', '.join(missing)}" if missing and st.verdict != "veri" else ""
-        rows.append((order.index(st.verdict), f"{strategy.LABELS[st.verdict].split(' ')[0]} {display(symbol)}{extra}"))
+        reg = strategy.REGIMES.get(st.regime, ("❔",))[0].split(" ")[0]
+        kir = " · 🚀 kırılım" if bo.ok else ""
+        rank = 0 if bo.ok else order.index(st.verdict)
+        rows.append((rank, f"{strategy.LABELS[st.verdict].split(' ')[0]} {display(symbol)} {reg}{kir}{extra}"))
     rows.sort(key=lambda r: r[0])
     return ("🔎 Alım kurulumu taraması (günlük)\n" + "\n".join(r[1] for r in rows) +
-            "\n\n✅ uygun · 🟡 teyit bekliyor · 🟠 1 şart eksik · ❌ uygun değil"
-            "\nDetay için /alim SEMBOL. ⚠️ Yatırım tavsiyesi değildir.")
+            "\n\nGeri çekilme: ✅ uygun · 🟡 teyit/piyasa bekliyor · 🟠 1 şart eksik · ❌ uygun değil"
+            "\nGrafik: 📈 yükselen · ↔️ yatay · 🔀 karışık · 📉 düşen · 🚀 kırılım sinyali var"
+            "\nDetay: /alim SEMBOL · /kirilim SEMBOL. ⚠️ Yatırım tavsiyesi değildir.")
 
 
 # ---------------- /backtest ----------------
@@ -316,7 +336,7 @@ def cmd_backtest(store, data, args):
     c = data.candles(market, symbol, "1d", 1300)  # BIST ~5 yıl (4 yıl test + ısınma), kripto en fazla 1000 gün
     name = display(symbol)
     if len(args) == 1:
-        return backtest.strategy_report(name, c, bench_for(data, market, symbol, 1300))
+        return backtest.strategy_report(name, c, bench_for(data, market, symbol, 1300), market_filter=(market == "bist"))
     try:
         conds = analysis.parse_conditions(args[1:])
     except analysis.ConditionError as e:
@@ -328,14 +348,16 @@ def cmd_backtest(store, data, args):
 
 # ---------------- /pozisyon ----------------
 def cmd_pozisyon(store, data, args):
-    _need(args, 2, "/pozisyon THYAO 330  veya  /pozisyon THYAO 330 318 (stop)")
+    _need(args, 2, "/pozisyon THYAO 330  ·  /pozisyon THYAO 330 318 (stop)  ·  /pozisyon THYAO 330 kismi")
+    partial = any(a.lower() in ("kismi", "kısmi") for a in args[2:])
+    args = [a for a in args if a.lower() not in ("kismi", "kısmi")]
     market, symbol = _resolve(data, args[0])
     entry = parse_number(args[1])
     stop = parse_number(args[2]) if len(args) > 2 else None
     if entry <= 0 or (stop is not None and not 0 < stop < entry):
         raise UserError("Stop, giriş fiyatından küçük ve pozitif olmalı.")
     try:
-        p = positions.open_position(store, data, market, symbol, entry, stop)
+        p = positions.open_position(store, data, market, symbol, entry, stop, partial=partial)
     except ValueError as e:
         raise UserError(str(e))
     u = unit(market, symbol)
@@ -344,7 +366,10 @@ def cmd_pozisyon(store, data, args):
             f"{'' if stop else ' · /alim kurallarına göre'}\n\n"
             f"Her gün kapanıştan sonra stop, en yüksek kapanışın {strategy.TRAIL_ATR:g} ATR altına "
             f"yükseltilecek (asla inmez). Fiyat stopa gelince haber vereceğim.\n"
-            f"Durum: /pozisyonlar · takipten çıkarmak: /kapat {p.id}")
+            + (f"\n💰 Kısmi kâr: fiyat {fmt(positions.partial_target(p))}{u} "
+               f"(%{(positions.partial_target(p) / entry - 1) * 100:+.1f}, {strategy.PARTIAL_R:g}R) olunca "
+               "'yarısını sat' bildirimi gelecek.\n" if partial else "")
+            + f"Durum: /pozisyonlar · takipten çıkarmak: /kapat {p.id}")
 
 
 def cmd_pozisyonlar(store, data, args):

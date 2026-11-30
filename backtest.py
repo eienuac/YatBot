@@ -20,22 +20,28 @@ def _date(ts):
     return datetime.fromtimestamp(ts).strftime("%d.%m.%Y")
 
 
-def simulate(c, exit_mode="iz", bench=None, max_hold=None):
+def simulate(c, exit_mode="iz", bench=None, max_hold=None, kind="geri", market_filter=False):
     """Strateji işlemleri listesi.
+    kind 'geri': /alim geri çekilme kurulumu · 'kirilim': yükselen trendde 55 günlük zirve kırılımı.
     exit_mode 'iz': iz süren stop (en yüksek kapanış - TRAIL_ATR*ATR), hedef yok.
-    exit_mode 'sabit': stop veya ilk direnç (hedef), en fazla 40 gün."""
-    P = Prepared(c, bench)
+    exit_mode 'sabit': stop veya ilk direnç (hedef), en fazla 40 gün (sadece geri çekilme)."""
+    P = Prepared(c, bench, market_filter)
     o, h, l, cl = c["o"], c["h"], c["l"], c["c"]
     max_hold = max_hold or (strategy.MAX_HOLD if exit_mode == "iz" else 40)
     trades, i, n = [], WARMUP, len(cl)
     while i < n - 1:
-        st = setup_at(P, i)
-        if st.verdict != "uygun" or not st.stop or st.stop >= cl[i]:
+        if kind == "kirilim":
+            st = strategy.breakout_at(P, i)
+            ok, stop0, tgt0 = st.ok, st.stop, None
+        else:
+            st = setup_at(P, i)
+            ok, stop0, tgt0 = st.verdict == "uygun", st.stop, st.target
+        if not ok or not stop0 or stop0 >= cl[i]:
             i += 1
             continue
-        entry, stop0 = cl[i], st.stop
+        entry = cl[i]
         stop, hi_close = stop0, entry
-        target = st.target or entry + 2 * (entry - stop0)  # sabit modda üstte direnç yoksa 2R
+        target = tgt0 or entry + 2 * (entry - stop0)  # sabit modda üstte direnç yoksa 2R
         exit_price, reason, j = None, None, i
         for j in range(i + 1, min(i + 1 + max_hold, n)):
             if l[j] <= stop:  # aynı mumda ikisi de olursa temkinli olup stop sayılır
@@ -71,46 +77,57 @@ def _summary(trades):
             "days": sum(t["days"] for t in closed) / len(closed), "closed": closed}
 
 
-def strategy_report(name, c, bench=None) -> str:
-    cl = c["c"]
-    if len(cl) <= WARMUP + 20:
-        return f"⚠️ {name} için yeterli geçmiş yok (en az ~220 gün gerekir)."
-    trades = simulate(c, "iz", bench)
-    old = _summary(simulate(c, "sabit", bench))
-    start, end = WARMUP, len(cl) - 1
-    bh = (cl[end] / cl[start] - 1) * 100
-    out = [f"🧪 {name} · /alim stratejisi backtest",
-           f"Dönem: {_date(c['t'][start])} – {_date(c['t'][end])} ({end - start} mum)",
-           f"Giriş: /alim 'uygun' günü kapanışta · çıkış: iz süren stop ({strategy.TRAIL_ATR:g} ATR), "
-           f"en fazla {strategy.MAX_HOLD} gün · komisyon %{COMMISSION * 100:g}", ""]
+def _section(title, trades, bh=None, compare=None):
     s = _summary(trades)
+    out = [title]
     if not s:
-        out.append("Bu dönemde strateji hiç 'alıma uygun' sinyali üretmedi.")
-    else:
-        closed = s["closed"]
-        best = max(closed, key=lambda t: t["ret"])
-        worst = min(closed, key=lambda t: t["ret"])
-        by = {k: sum(t["reason"] == k for t in closed) for k in ("stop", "iz stop", "süre")}
-        out += [f"İşlem sayısı: {s['n']} (ilk stop {by['stop']} · iz stop {by['iz stop']} · süre doldu {by['süre']})",
-                f"Kazanma oranı: %{s['win'] * 100:.0f}",
-                f"Ortalama işlem: %{s['avg'] * 100:+.2f}",
-                f"Toplam (işlemler art arda): %{s['total'] * 100:+.1f}",
-                f"Al-ve-tut aynı dönemde: %{bh:+.1f}",
-                f"En iyi: %{best['ret'] * 100:+.1f} ({best['date']}) · en kötü: %{worst['ret'] * 100:+.1f} ({worst['date']})",
-                f"Ortalama süre: {s['days']:.0f} gün"]
-        if old:
-            out.append(f"Karşılaştırma, eski sabit hedefle: {old['n']} işlem · kazanma %{old['win'] * 100:.0f} · "
-                       f"ort %{old['avg'] * 100:+.2f} · toplam %{old['total'] * 100:+.1f}")
-        out += ["", "Son işlemler:"]
-        for t in closed[-6:]:
-            icon = "🟢" if t["ret"] > 0 else "🔴"
-            out.append(f"{icon} {t['date']} · {fmt(t['entry'])} → {fmt(t['exit'])} "
-                       f"(%{t['ret'] * 100:+.1f}, {t['reason']}, {t['days']}g)")
+        return out + ["Bu dönemde hiç sinyal oluşmadı."], 0
+    closed = s["closed"]
+    best = max(closed, key=lambda t: t["ret"])
+    worst = min(closed, key=lambda t: t["ret"])
+    by = {k: sum(t["reason"] == k for t in closed) for k in ("stop", "iz stop", "süre")}
+    out += [f"İşlem: {s['n']} (ilk stop {by['stop']} · iz stop {by['iz stop']} · süre {by['süre']}) · "
+            f"kazanma %{s['win'] * 100:.0f}",
+            f"Ortalama işlem: %{s['avg'] * 100:+.2f} · art arda toplam: %{s['total'] * 100:+.1f} · "
+            f"ort. süre {s['days']:.0f} gün",
+            f"En iyi: %{best['ret'] * 100:+.1f} ({best['date']}) · en kötü: %{worst['ret'] * 100:+.1f} ({worst['date']})"]
+    if compare:
+        out.append(compare)
+    out.append("Son işlemler:")
+    for t in closed[-4:]:
+        icon = "🟢" if t["ret"] > 0 else "🔴"
+        out.append(f"{icon} {t['date']} · {fmt(t['entry'])} → {fmt(t['exit'])} "
+                   f"(%{t['ret'] * 100:+.1f}, {t['reason']}, {t['days']}g)")
     open_t = [t for t in trades if t["reason"] == "açık"]
     if open_t:
         t = open_t[0]
-        out.append(f"\n⏳ Açık işlem: {t['date']} girişli, şu an %{t['ret'] * 100:+.1f}, güncel stop {fmt(t['stop'])}")
-    out += _caveats(s["n"] if s else 0)
+        out.append(f"⏳ Açık işlem: {t['date']} girişli, şu an %{t['ret'] * 100:+.1f}, güncel stop {fmt(t['stop'])}")
+    return out, s["n"]
+
+
+def strategy_report(name, c, bench=None, market_filter=False) -> str:
+    cl = c["c"]
+    if len(cl) <= WARMUP + 20:
+        return f"⚠️ {name} için yeterli geçmiş yok (en az ~220 gün gerekir)."
+    start, end = WARMUP, len(cl) - 1
+    bh = (cl[end] / cl[start] - 1) * 100
+    out = [f"🧪 {name} · strateji backtest",
+           f"Dönem: {_date(c['t'][start])} – {_date(c['t'][end])} ({end - start} mum) · al-ve-tut %{bh:+.1f}",
+           f"Giriş kapanışta · çıkış iz süren stop ({strategy.TRAIL_ATR:g} ATR), en fazla {strategy.MAX_HOLD} gün · "
+           f"komisyon %{COMMISSION * 100:g}", ""]
+    pull = simulate(c, "iz", bench, kind="geri", market_filter=market_filter)
+    compare = None
+    if market_filter:
+        nof = _summary(simulate(c, "iz", bench, kind="geri"))
+        if nof:
+            compare = (f"Karşılaştırma, piyasa filtresi olmadan: {nof['n']} işlem · kazanma %{nof['win'] * 100:.0f} · "
+                       f"ort %{nof['avg'] * 100:+.2f} · toplam %{nof['total'] * 100:+.1f}")
+    sec, n1 = _section("📉 Geri çekilme (/alim" + (" + piyasa filtresi)" if market_filter else ")"), pull,
+                       compare=compare)
+    out += sec + [""]
+    sec, n2 = _section("🚀 Kırılım (/kirilim, sadece yükselen trend)", simulate(c, "iz", bench, kind="kirilim"))
+    out += sec
+    out += _caveats(n1 + n2)
     return "\n".join(out)
 
 

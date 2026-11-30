@@ -193,7 +193,8 @@ def report(data, market, symbol):
     crypto = market == "crypto"
     per_year = 365 if crypto else 252
 
-    out = [f"🔍 {name} · {fmt(price)}{u}",
+    reg = strategy.regime_at(strategy.Prepared(d1), len(c) - 1) if len(c) > 60 else None
+    out = [f"🔍 {name} · {fmt(price)}{u}", strategy.regime_line(reg),
            f"Değişim: 24s {_pct(data.daily_change(market, symbol))} · "
            f"7g {_pct(pct_change(c, 7 if crypto else 5))} · 30g {_pct(pct_change(c, 30 if crypto else 21))}"]
     year = c[-per_year:]

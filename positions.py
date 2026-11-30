@@ -28,6 +28,18 @@ def last_closed_index(market, c, now):
     return last if (t.hour, t.minute) >= BIST_CLOSE else last - 1
 
 
+def partial_target(p: Position):
+    return p.entry + strategy.PARTIAL_R * (p.entry - p.initial_stop)
+
+
+def _partial_msg(p, price_text):
+    name, u = display(p.symbol), unit(p.market, p.symbol)
+    t = partial_target(p)
+    return (f"💰 {name} {strategy.PARTIAL_R:g}R kâr seviyesine geldi ({price_text} ≥ {fmt(t)}{u}, "
+            f"%{(t / p.entry - 1) * 100:+.1f}).\nKurala göre pozisyonun YARISINI satma zamanı. "
+            f"Kalan yarısı iz süren stopla devam ediyor (stop {fmt(p.stop)}{u}).")
+
+
 def sync(p: Position, c, now) -> list[str]:
     """Henüz işlenmemiş kapanmış mumlarla stopu günceller. Bildirim mesajları döner."""
     msgs, name, u = [], display(p.symbol), unit(p.market, p.symbol)
@@ -42,6 +54,9 @@ def sync(p: Position, c, now) -> list[str]:
             msgs.append(f"🔴 {name}: {day_of(c['t'][j])} günü fiyat stopa değdi "
                         f"(en düşük {fmt(c['l'][j])}{u} ≤ stop {fmt(p.stop)}{u}).\n"
                         f"Kurala göre çıkış. Kapatmak için /kapat {p.id}")
+        if p.partial and not p.partial_done and not p.alerted and c["h"][j] >= partial_target(p):
+            p.partial_done = True  # bot kapalıyken kısmi kâr seviyesi görülmüş olabilir
+            msgs.append(_partial_msg(p, f"{day_of(c['t'][j])} en yüksek {fmt(c['h'][j])}"))
         p.high_close = max(p.high_close, c["c"][j])
         if atr[j] is not None:
             p.stop = max(p.stop, p.high_close - strategy.TRAIL_ATR * atr[j])
@@ -66,6 +81,9 @@ def run_positions(store: Store, data, now=None) -> list[str]:
                 p.last_sync = now
             if not p.alerted:
                 price = data.price(p.market, p.symbol)
+                if p.partial and not p.partial_done and price >= partial_target(p):
+                    p.partial_done = True
+                    out.append(_partial_msg(p, f"fiyat {fmt(price)}"))
                 if price <= p.stop:
                     p.alerted = True
                     out.append(f"🔴 {name} stop seviyesine geldi: fiyat {fmt(price)}{u} ≤ stop {fmt(p.stop)}{u}\n"
@@ -77,7 +95,7 @@ def run_positions(store: Store, data, now=None) -> list[str]:
     return out
 
 
-def open_position(store: Store, data, market, symbol, entry, stop=None, now=None) -> Position:
+def open_position(store: Store, data, market, symbol, entry, stop=None, now=None, partial=False) -> Position:
     now = time.time() if now is None else now
     c = data.candles(market, symbol, "1d", 400)
     k = last_closed_index(market, c, now)
@@ -90,7 +108,7 @@ def open_position(store: Store, data, market, symbol, entry, stop=None, now=None
             stop = entry - strategy.TRAIL_ATR * atr
         else:
             raise ValueError("Stop hesaplanamadı, stop fiyatını kendin yaz: /pozisyon THYAO 330 318")
-    p = Position(None, market, symbol, entry, stop, stop, entry, day_of(c["t"][k]), last_sync=now)
+    p = Position(None, market, symbol, entry, stop, stop, entry, day_of(c["t"][k]), last_sync=now, partial=partial)
     p.id = store.add_position(p)
     return p
 
@@ -110,9 +128,13 @@ def status_text(store: Store, data) -> str:
             price, pnl, dist = None, "-", "-"
         lock = (p.stop / p.entry - 1) * 100
         flag = "🔴 STOP GELDİ · " if p.alerted else ""
+        if p.partial:
+            part = (f"\n   kısmi kâr: {'✅ yarısı satıldı sayılır' if p.partial_done else f'{fmt(partial_target(p))}{u} bekleniyor'}")
+        else:
+            part = ""
         out.append(f"\n#{p.id} {flag}{name} · giriş {fmt(p.entry)}{u} → {fmt(price)}{u} ({pnl})\n"
                    f"   stop {fmt(p.stop)}{u} ({dist}) · stopta kalan sonuç %{lock:+.1f}\n"
-                   f"   en yüksek kapanış {fmt(p.high_close)} · son güncelleme {p.last_day}")
+                   f"   en yüksek kapanış {fmt(p.high_close)} · son güncelleme {p.last_day}{part}")
     out.append(f"\nKural: stop = en yüksek kapanış − {strategy.TRAIL_ATR:g} ATR, sadece yukarı gider. "
                "Satış kararı ve işlemi sana ait.")
     return "\n".join(out)
