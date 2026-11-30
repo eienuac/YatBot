@@ -126,8 +126,12 @@ Grafik yükselen trendde · kapanış son 55 günün en yüksek fiyatının üst
 ortalamanın ≥1.5 katı. Başlangıç stopu = kapanış − 2 ATR. Sadece yükselen trendde kullanılır;
 testte yatay/karışık grafiklerde zarar ettirdi.
 
-### 📰 Haber analizi (yapay zekâ, isteğe bağlı)
-Google Haberler'den son 7 günün başlıkları çekilir (KAP açıklamaları da haber sitelerinden gelir),
+### 📰 Haber analizi (ücretsiz anahtar kelime veya yapay zekâ)
+Google Haberler'den son 7 günün başlıkları çekilir (KAP açıklamaları da haber sitelerinden gelir).
+**Varsayılan (ücretsiz, API gerekmez):** Türkçe anahtar kelime kuralları ilgisiz başlıkları (spor, iş ilanı,
+aynı adlı yerler) ayıklar ve olayları tanır (bedelli/bedelsiz, SPK, soruşturma, iflas/konkordato, brüt takas,
+temettü, geri alım, sözleşme, bilanço…). Bağlamı anlamaz; haber gövdesini göremez.
+**İsteğe bağlı yapay zekâ** (`ANTHROPIC_API_KEY`, kullandıkça ücretli; Claude Pro/Max aboneliği kapsamaz):
 Claude ilgisiz haberleri ayıklar (ör. aynı adlı spor takımları), önemli olayları sınıflandırır
 (bilanço, bedelli/bedelsiz sermaye artırımı, temettü, sözleşme, ortak satışı, SPK/dava, yönetim, kredi notu)
 ve bir **haber riski** verir. **Karar kuralı kodda:** risk yüksekse veya ciddi olumsuz olay (bedelli sermaye

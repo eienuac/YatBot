@@ -294,17 +294,17 @@ function renderBreakout(d) {
 const NEWS_CLS = { engelle: "bad", dikkat: "warn", notr: "", olumlu: "ok" };
 function renderNews(n, enabled) {
   const el = $("#an-news");
-  let h = `<div class="row" style="justify-content:space-between"><h3>📰 Haber analizi (yapay zekâ)</h3>`;
+  let h = `<div class="row" style="justify-content:space-between"><h3>📰 Haber analizi</h3>`;
   if (!enabled) {
-    el.innerHTML = h + `</div><p class="muted small">Kapalı. Açmak için .env dosyasına <b>ANTHROPIC_API_KEY</b> ekleyip botu yeniden başlat.</p>`;
+    el.innerHTML = h + `</div><p class="muted small">Kapalı (.env: HABER_FILTRESI=kapali veya HABER_ANALIZ=yapayzeka ama ANTHROPIC_API_KEY yok).</p>`;
     return;
   }
   h += `<button class="ghost" id="news-btn">${n ? "Yenile" : "Haberleri analiz et"}</button></div>`;
-  if (!n) { el.innerHTML = h + `<p class="muted small">Son 7 günün haberleri çekilip yorumlanır (10-30 sn, küçük bir API ücreti).</p>`; bindNews(); return; }
+  if (!n) { el.innerHTML = h + `<p class="muted small">Son 7 günün haberleri çekilip analiz edilir. API anahtarı varsa yapay zekâ (küçük ücret), yoksa ücretsiz anahtar kelime analizi kullanılır.</p>`; bindNews(); return; }
   const a = n.analysis;
   const ic = { olumlu: "🟢", olumsuz: "🔴", notr: "⚪" };
   h += `<div class="row" style="margin:6px 0"><span class="pill ${NEWS_CLS[n.decision]}">${esc(n.label)}</span>
-    <span class="muted small">${a.ilgili_haber_sayisi} ilgili haber · güven: ${esc(a.guven)} · ${esc(n.time)}</span></div>
+    <span class="muted small">${a.yontem === "yapayzeka" ? "🤖 yapay zekâ" : "🔤 anahtar kelime (ücretsiz)"} · ${a.ilgili_haber_sayisi} ilgili haber · güven: ${esc(a.guven)} · ${esc(n.time)}</span></div>
     <p>${esc(a.ozet)}</p>`;
   if (n.blocks) h += `<div class="banner warn small">HABER_FILTRESI=engelle: bu hissede yeni alım sinyalleri bekletiliyor.</div>`;
   if (a.olaylar.length) h += `<ul class="list">${a.olaylar.map((e) => `<li><span class="ico">${ic[e.etki]}</span>
@@ -312,7 +312,7 @@ function renderNews(n, enabled) {
   h += `<p class="small"><b>🔮 Olası senaryo:</b> ${esc(a.olasi_senaryo)}</p>`;
   if (n.items.length) h += `<details><summary class="small">Kaynak başlıklar (${n.items.length})</summary><ul class="list small">${n.items.map((x) =>
       `<li><div class="body"><a href="${esc(x.link)}" target="_blank" rel="noopener noreferrer">${esc(x.title)}</a><div class="detail">${esc(x.source)} · ${esc(x.date.slice(0, 10))}</div></div></li>`).join("")}</ul></details>`;
-  h += `<p class="muted small">Haber başlıklarının yapay zekâ yorumudur; hatalı olabilir. Haberlerin geçmiş etkisi test edilemedi.</p>`;
+  h += `<p class="muted small">${a.yontem === "yapayzeka" ? "Haber başlıklarının yapay zekâ yorumudur" : "Anahtar kelime analizi bağlamı anlamaz"}; hatalı olabilir. Haberlerin geçmiş etkisi test edilemedi.</p>`;
   el.innerHTML = h;
   bindNews();
 }

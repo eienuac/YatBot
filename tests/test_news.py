@@ -41,6 +41,7 @@ def test_parse_rss_dedupes_and_filters_old():
 
 
 def test_query():
+    assert news.query_for("bist", "AKSA.IS") == '"Aksa Akrilik"'
     assert news.query_for("bist", "TUPRS.IS") == '"Tüpraş" OR TUPRS'
     assert news.query_for("crypto", "BTCUSDT") == '"Bitcoin" kripto'
     assert news.query_for("bist", "XYZAB.IS") == "XYZAB hisse"
@@ -78,8 +79,10 @@ def test_decision_rules(monkeypatch):
     assert news.decision(GOOD) == "engelle"
     assert news.decision({**base, "risk": "orta"}) == "dikkat"
     assert news.decision({**base, "duygu": "olumsuz"}) == "dikkat"
-    assert news.decision({**base, "duygu": "olumlu"}) == "olumlu"
-    assert news.decision({**base, "duygu": "olumlu", "guven": "dusuk"}) == "notr"
+    pos_ev = [{"baslik": "x", "tur": "temettu", "etki": "olumlu", "onem": "orta", "aciklama": ""}]
+    assert news.decision({**base, "duygu": "olumlu", "olaylar": pos_ev}) == "olumlu"
+    assert news.decision({**base, "duygu": "olumlu"}) == "notr"                      # sadece ton, olay yok
+    assert news.decision({**base, "duygu": "olumlu", "guven": "dusuk", "olaylar": pos_ev}) == "notr"
     assert news.decision(base) == "notr"
     monkeypatch.setenv("HABER_FILTRESI", "uyari"); assert not news.blocks("engelle")
     monkeypatch.setenv("HABER_FILTRESI", "engelle"); assert news.blocks("engelle") and not news.blocks("dikkat")
@@ -100,10 +103,10 @@ def test_get_uses_cache(tmp_path):
     assert "YÜKSEK" in txt and "Olası senaryo" in txt and "Yatırım tavsiyesi değildir" in txt
 
 
-def test_command_without_key(tmp_path, monkeypatch):
+def test_command_disabled(tmp_path, monkeypatch):
     from commands import UserError, cmd_haber
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    with pytest.raises(UserError, match="ANTHROPIC_API_KEY"):
+    monkeypatch.setenv("HABER_FILTRESI", "kapali")
+    with pytest.raises(UserError, match="kapalı"):
         cmd_haber(Store(str(tmp_path / "n.db")), None, ["THYAO"])
 
 
@@ -137,3 +140,39 @@ def test_position_news_alert(tmp_path, monkeypatch):
     msgs = positions.news_check(store, p, 1000.0 + 7 * 3600)
     assert len(msgs) == 1 and "pozisyon #1" in msgs[0]
     assert positions.news_check(store, p, 1000.0 + 14 * 3600) == []  # aynı risk tekrar bildirilmez
+
+
+@pytest.mark.parametrize("title,sym,rel,tur", [
+    ("Tüpraş'tan bedelli sermaye artırımı kararı", "TUPRS.IS", True, "sermaye_artirimi_bedelli"),
+    ("Dev derbide Tüpraş Stadyumu'nda dondurucu gece", "TUPRS.IS", False, None),
+    ("Kocaeli'de iş arayanlara fırsat: Tüpraş projesine 4 işçi alınacak", "TUPRS.IS", False, None),
+    ("Türk Telekom yeni tarifesini açıkladı", "THYAO.IS", False, None),
+    ("THY'den rekor kâr açıklaması", "THYAO.IS", True, "bilanco_kar"),
+    ("Bimeks hisseleri yükseldi", "BIMAS.IS", False, None),
+    ("İsrail polisi Türk turisti Mescid-i Aksa'da gözaltına aldı", "AKSA.IS", False, None),
+    ("SPK'dan Pasifik Eurasia hisselerinde manipülasyon suç duyurusu", "PASEU.IS", True, "spk_sorusturma_ceza"),
+    ("Reeder'da icra ve iflas süreci", "REEDR.IS", True, "diger"),
+    ("Aselsan'ın yeni sözleşmesi imzalandı", "ASELS.IS", True, "yeni_is_sozlesme"),
+    ("Ford Otosan bedelsiz sermaye artırımı için SPK'ya başvurdu", "FROTO.IS", True, "sermaye_artirimi_bedelsiz"),
+])
+def test_rules(title, sym, rel, tur):
+    assert news.relevant(title, sym) is rel
+    a = news.analyze_rules(sym, [{"title": title, "source": "x", "date": "2026-11-28", "link": ""}])
+    assert (a["olaylar"][0]["tur"] if a["olaylar"] else None) == tur
+    assert a["yontem"] == "kural"
+
+
+def test_rules_decision_and_method(monkeypatch, tmp_path):
+    items = [{"title": t, "source": "x", "date": "2026-11-28", "link": ""} for t in
+             ["Tüpraş'tan bedelli sermaye artırımı kararı", "Tüpraş hisseleri düştü", "Tüpraş temettü takvimi"]]
+    a = news.analyze_rules("TUPRS.IS", items)
+    assert news.decision(a) == "engelle" and a["ilgili_haber_sayisi"] == 3
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("HABER_ANALIZ", "otomatik")
+    assert news.method() == "kural" and news.enabled()          # anahtar yoksa ücretsiz yöntem
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    assert news.method() == "yapayzeka"
+    monkeypatch.setenv("HABER_ANALIZ", "kural")
+    assert news.method() == "kural"
+    n = news.get(Store(str(tmp_path / "r.db")), "bist", "TUPRS.IS", fetcher=lambda m, s: items)
+    assert n["analysis"]["yontem"] == "kural" and "anahtar kelime" in news.format_news("TUPRS", n)

@@ -4,8 +4,13 @@ Karar kuralı kodda kalır: Claude haberleri sınıflandırır ve bir risk seviy
 bot bu seviyeye göre ne yapacağını aşağıdaki kurallarla belirler (HABER_FILTRESI).
 Haberlerin geçmiş etkisi backtest edilemediği için varsayılan davranış sadece uyarıdır.
 
+İki yöntem var:
+  kural      : ücretsiz anahtar kelime analizi (API gerekmez, varsayılan)
+  yapayzeka  : Claude ile analiz (ANTHROPIC_API_KEY gerekir, kullandıkça ücretli)
+
 .env:
-  ANTHROPIC_API_KEY=...          (console.anthropic.com → API Keys)
+  HABER_ANALIZ=otomatik          (otomatik: anahtar varsa yapay zekâ, yoksa kural · kural · yapayzeka)
+  ANTHROPIC_API_KEY=...          (console.anthropic.com → API Keys; Claude Pro/Max aboneliği API'yi kapsamaz)
   HABER_MODEL=claude-opus-5-5    (istersen daha ucuz: claude-sonnet-5-5 veya claude-haiku-5-5)
   HABER_EFOR=medium              (low | medium | high)
   HABER_FILTRESI=uyari           (uyari: sadece uyar · engelle: yüksek riskte sinyali beklet · kapali)
@@ -13,6 +18,7 @@ Haberlerin geçmiş etkisi backtest edilemediği için varsayılan davranış sa
 import json
 import logging
 import os
+import re
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -111,15 +117,33 @@ def _setting(name, default):
     return os.environ.get(name, "").strip() or default
 
 
+def has_key() -> bool:
+    return bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
+
+
+def method() -> str:
+    """Kullanılacak yöntem: 'yapayzeka' veya 'kural'."""
+    m = _setting("HABER_ANALIZ", "otomatik")
+    if m == "kural":
+        return "kural"
+    if m == "yapayzeka":
+        return "yapayzeka"
+    return "yapayzeka" if has_key() else "kural"
+
+
 def enabled() -> bool:
-    return bool(os.environ.get("ANTHROPIC_API_KEY", "").strip()) and _setting("HABER_FILTRESI", "uyari") != "kapali"
+    if _setting("HABER_FILTRESI", "uyari") == "kapali":
+        return False
+    return method() == "kural" or has_key()
 
 
 def query_for(market, symbol):
     name = display(symbol)
     if market == "crypto":
         return f'"{CRYPTO.get(name, name)}" kripto'
-    return f'"{COMPANY[name]}" OR {name}' if name in COMPANY else f"{name} hisse"
+    if name in COMPANY:
+        return f'"{COMPANY[name]}"' if name in WORD_TICKERS else f'"{COMPANY[name]}" OR {name}'
+    return f"{name} hisse"
 
 
 # ---------------------------------------------------------------- haber çekme
@@ -148,9 +172,13 @@ def parse_rss(xml_text: str, days=7, now=None):
 def fetch(market, symbol, days=7, session=None):
     q = urllib.parse.quote(f"{query_for(market, symbol)} when:{days}d")
     url = f"https://news.google.com/rss/search?q={q}&hl=tr&gl=TR&ceid=TR:tr"
-    r = (session or requests).get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0 (YatBot)"})
-    r.raise_for_status()
-    return parse_rss(r.text, days)
+    for attempt in range(3):  # Google çok sık istekte 429/503 verebilir: bekleyip tekrar dene
+        r = (session or requests).get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0 (YatBot)"})
+        if r.status_code in (429, 503) and attempt < 2:
+            time.sleep(3 * (attempt + 1) ** 2)
+            continue
+        r.raise_for_status()
+        return parse_rss(r.text, days)
 
 
 # ---------------------------------------------------------------- yapay zekâ
@@ -187,6 +215,137 @@ def analyze(name, items, context="", client=None):
     return json.loads(text)
 
 
+# ---------------------------------------------------------------- ücretsiz kural tabanlı analiz
+def _norm(t: str) -> str:
+    """Türkçe küçük harf (İ→i, I→ı) ve sade boşluk."""
+    return re.sub(r"\s+", " ", t.replace("İ", "i").replace("I", "ı").lower())
+
+
+# Şirketle ilgisiz başlıklar (aynı adlı spor takımları, stadyumlar, iş ilanları…)
+IRRELEVANT = re.compile(r"\b(maç|maçı|stadyum|stadı|gol|lig|ligi|voleybol|basketbol|futbol|derbi|galibiyet|"
+                        r"mağlubiyet|transfer|antrenman|teknik direktör|sezon|işçi alın|personel alım|iş ilanı|"
+                        r"eleman al|kadro|set kazan|playoff|şampiyon)\w*")
+
+# (desen, olay türü, etki, önem) — yukarıdan aşağı öncelik
+RULES = [
+    (r"bedelli(?! ?siz)", "sermaye_artirimi_bedelli", "olumsuz", "yuksek"),
+    (r"\bspk\b.*(soruştur|suç duyuru|ceza|yasak|tedbir)|(soruştur|suç duyuru|ceza|yasak).*\bspk\b",
+     "spk_sorusturma_ceza", "olumsuz", "yuksek"),
+    (r"konkordato|iflas", "diger", "olumsuz", "yuksek"),
+    (r"gözaltı|savcılık|iddianame|operasyon düzenlen|kayyum|el koy", "dava", "olumsuz", "yuksek"),
+    (r"brüt takas|tek fiyat|açığa satış yasağı|kredili işlem yasağı|vbts|işlem yasağı|tedbir getir",
+     "spk_sorusturma_ceza", "olumsuz", "orta"),
+    (r"zarar (açıkla|etti|yazdı)|zarara (geçti|döndü)|net zarar|kâr(ı|ını)? .{0,25}(düştü|geriledi|azaldı|eridi)|"
+     r"kar(ı|ını)? .{0,25}(düştü|geriledi|azaldı|eridi)", "bilanco_kar", "olumsuz", "orta"),
+    (r"blok satış|pay satış|hisse satış|payların(ı)? sat|hisselerini sat|elden çıkar", "ortaklik_hisse_satisi",
+     "olumsuz", "orta"),
+    (r"not(unu|u)? (düşür|indir)|görünüm(ünü|ü)? negatif", "kredi_notu", "olumsuz", "orta"),
+    (r"temerrüt|haciz|icra", "dava", "olumsuz", "orta"),
+    (r"grev|yangın|patlama|üretim(e|i)? (ara|durdur)|faaliyet(lerini)? durdur", "diger", "olumsuz", "orta"),
+    (r"dava|tazminat|mahkeme", "dava", "olumsuz", "dusuk"),
+    (r"istifa|görevden al|görevden ayrıl", "yonetim_degisikligi", "notr", "orta"),
+    (r"bedelsiz", "sermaye_artirimi_bedelsiz", "olumlu", "orta"),
+    (r"temettü|kâr payı|kar payı", "temettu", "olumlu", "orta"),
+    (r"geri alım|pay geri al", "geri_alim", "olumlu", "orta"),
+    (r"(sözleşme|anlaşma|ihale|sipariş|iş ilişkisi|ihracat).{0,40}(imzala|kazan|aldı|yaptı|kurdu|tamamla)|"
+     r"yeni iş ilişkisi|ihale(yi)? kazan", "yeni_is_sozlesme", "olumlu", "orta"),
+    (r"rekor kâr|rekor kar|kâr(ını|ı)? .{0,25}(art|yüksel|katla)|kar(ını|ı)? .{0,25}(art|yüksel|katla)|net kâr|net kar",
+     "bilanco_kar", "olumlu", "orta"),
+    (r"not(unu|u)? (yükselt|artır)|görünüm(ünü|ü)? pozitif", "kredi_notu", "olumlu", "orta"),
+    (r"yatırım|kapasite|yeni (fabrika|tesis)|devreye al", "yatirim_kapasite", "olumlu", "dusuk"),
+    (r"hedef fiyat(ını|ı)? (yükselt|artır)|al tavsiye|endeks üstü", "analist_hedef_fiyat", "olumlu", "dusuk"),
+    (r"hedef fiyat(ını|ı)? (düşür|indir)|sat tavsiye|endeks altı", "analist_hedef_fiyat", "olumsuz", "dusuk"),
+    (r"\btavan\b|sert yükseli|rekor kır|zirve", "fiyat_hareketi_yorumu", "olumlu", "dusuk"),
+    (r"\btaban\b|sert düş|çakıldı|değer kaybı", "fiyat_hareketi_yorumu", "olumsuz", "dusuk"),
+]
+RULES = [(re.compile(p), t, e, o) for p, t, e, o in RULES]
+SCENARIO = {
+    "sermaye_artirimi_bedelli": "Bedelli sermaye artırımı hisse sayısını artırır; kısa vadede satış baskısı görülebilir.",
+    "spk_sorusturma_ceza": "SPK / borsa tedbiri veya soruşturma haberleri belirsizlik yaratır; işlem kısıtları likiditeyi düşürebilir.",
+    "dava": "Hukuki süreç haberleri belirsizlik yaratır; sonuç netleşene kadar oynaklık artabilir.",
+    "diger": "Faaliyeti etkileyebilecek olumsuz bir gelişme var; detayları KAP'tan kontrol etmek gerekir.",
+    "bilanco_kar": "Bilanço haberi fiyatlamada belirleyici olabilir; beklentilerle karşılaştırmak gerekir.",
+    "ortaklik_hisse_satisi": "Ortak veya büyük yatırımcı satışı kısa vadede arz baskısı yaratabilir.",
+    "kredi_notu": "Kredi notu değişikliği yabancı yatırımcı ilgisini etkileyebilir.",
+    "sermaye_artirimi_bedelsiz": "Bedelsiz sermaye artırımı değeri değiştirmez ama kısa vadede ilgi çekebilir.",
+    "temettu": "Temettü haberi hisseye ilgiyi artırabilir; dağıtım tarihinde fiyat temettü kadar düşer.",
+    "geri_alim": "Pay geri alımı şirketin hisseyi değerli bulduğuna işaret eder; fiyatı destekleyebilir.",
+    "yeni_is_sozlesme": "Yeni iş / sözleşme haberleri büyüme beklentisini destekleyebilir; büyüklüğü önemlidir.",
+}
+W = {"yuksek": 3, "orta": 2, "dusuk": 1}
+
+
+ALIAS = {"THYAO": ["thy"], "GARAN": ["garanti"], "YKBNK": ["yapıkredi"], "HALKB": ["halk bankası"],
+         "KCHOL": ["koç"], "SAHOL": ["sabancı"], "EREGL": ["erdemir"], "BIMAS": ["bim"], "PGSUS": ["pegasus"],
+         "TCELL": ["turkcell"], "ASELS": ["aselsan"], "TRALT": ["türk altın"], "SOKM": ["şok market"],
+         "ISMEN": ["iş yatırım"], "ENKAI": ["enka"], "TKFEN": ["tekfen"], "OTKAR": ["otokar"]}
+
+
+# Kodu gündelik kelime/şehir olan hisseler: kod yerine sadece tam şirket adı aranır
+WORD_TICKERS = {"AKSA", "KONYA", "MAVI", "SASA", "ODAS", "GESAN", "ENKAI"}
+# Hisseye özel: bu kelimeler geçen başlık o hisseyle ilgisiz sayılır
+EXCLUDE = {"AKSA": ["mescid", "kudüs", "israil"], "KONYA": ["konyaspor"], "SASA": ["sasalı"],
+           "THYAO": ["thy voleybol", "thy basketbol"]}
+
+
+def _keys(symbol):
+    name = display(symbol)
+    keys = ([] if name in WORD_TICKERS else [name.lower()]) + ALIAS.get(name, [])
+    full = COMPANY.get(name) or CRYPTO.get(name)
+    if full:
+        keys.append(_norm(full))
+    return keys
+
+
+def relevant(title, symbol) -> bool:
+    """Başlık bu şirketle mi ilgili? (adı/kodu geçmeli, spor/iş ilanı olmamalı)"""
+    t = _norm(title)
+    if IRRELEVANT.search(t) or any(x in t for x in EXCLUDE.get(display(symbol), [])):
+        return False
+    for k in _keys(symbol):
+        # kısa anahtarlar (bim, thy, koç…) tam kelime olmalı; uzunlar ek alabilir (Aselsan'ın, Tüpraş'tan)
+        right = r"(?![a-zçğıöşü])" if len(k) <= 4 else ""
+        if re.search(r"(?<![a-zçğıöşü0-9])" + re.escape(k) + right, t):
+            return True
+    return False
+
+
+def analyze_rules(symbol, items):
+    rel = [x for x in items if relevant(x["title"], symbol)]
+    events, seen = [], set()
+    for x in rel:
+        t = _norm(x["title"])
+        for rx, tur, etki, onem in RULES:
+            if rx.search(t):
+                if (tur, etki) not in seen:
+                    seen.add((tur, etki))
+                    events.append({"baslik": x["title"], "tur": tur, "etki": etki, "onem": onem,
+                                   "aciklama": f"{x['source']} · {x['date'][:10]} · anahtar kelime eşleşmesi"})
+                break
+    events.sort(key=lambda e: -W[e["onem"]])
+    events = events[:6]
+    neg = sum(W[e["onem"]] for e in events if e["etki"] == "olumsuz")
+    pos = sum(W[e["onem"]] for e in events if e["etki"] == "olumlu")
+    if any(e["etki"] == "olumsuz" and e["onem"] == "yuksek" for e in events):
+        risk = "yuksek"
+    elif any(e["etki"] == "olumsuz" and e["onem"] == "orta" for e in events) or neg >= 3:
+        risk = "orta"
+    else:
+        risk = "dusuk"
+    sc = pos - neg
+    duygu = ("cok_olumsuz" if sc <= -4 else "olumsuz" if sc <= -1 else
+             "cok_olumlu" if sc >= 4 else "olumlu" if sc >= 1 else "notr")
+    top = events[0] if events else None
+    ozet = (f"{len(rel)} ilgili haber bulundu ({len(items) - len(rel)} ilgisiz ayıklandı). "
+            + (f"Öne çıkan: {top['baslik']}" if top else "Önemli bir olay kalıbı bulunamadı."))
+    scenario = SCENARIO.get(top["tur"], "Belirgin bir haber etkisi beklenmiyor.") if top else \
+        "Belirgin bir haber etkisi beklenmiyor."
+    return {"ilgili_haber_sayisi": len(rel), "olaylar": events, "duygu": duygu, "risk": risk,
+            "guven": "dusuk" if len(rel) < 3 or not events else "orta", "ozet": ozet,
+            "olasi_senaryo": scenario,
+            "yontem": "kural"}
+
+
 # ---------------------------------------------------------------- karar kuralı (kodda, şeffaf)
 SEVERE = {"sermaye_artirimi_bedelli", "spk_sorusturma_ceza"}
 
@@ -198,7 +357,8 @@ def decision(a: dict) -> str:
         return "engelle"
     if a["risk"] == "orta" or a["duygu"] in ("cok_olumsuz", "olumsuz"):
         return "dikkat"
-    if a["duygu"] in ("olumlu", "cok_olumlu") and a["guven"] != "dusuk":
+    strong_pos = any(e["etki"] == "olumlu" and e["onem"] != "dusuk" for e in a["olaylar"])
+    if a["duygu"] in ("olumlu", "cok_olumlu") and a["guven"] != "dusuk" and strong_pos:
         return "olumlu"
     return "notr"
 
@@ -223,9 +383,13 @@ def get(store, market, symbol, context="", refresh=False, client=None, fetcher=f
             if time.time() - c["ts"] < CACHE_HOURS * 3600:
                 return c
     items = fetcher(market, symbol)
-    a = analyze(display(symbol), items, context, client)
+    if method() == "kural" and client is None:
+        a = analyze_rules(symbol, items)
+    else:
+        a = analyze(display(symbol), items, context, client)
+        a["yontem"] = "yapayzeka"
     out = {"ts": time.time(), "time": datetime.now().strftime("%d.%m %H:%M"), "items": items,
-           "analysis": a, "decision": decision(a)}
+           "analysis": a, "decision": decision(a), "symbol": symbol}
     store.set(key, json.dumps(out, ensure_ascii=False))
     return out
 
@@ -239,9 +403,11 @@ def format_news(name, n) -> str:
     a = n["analysis"]
     duygu = {"cok_olumsuz": "çok olumsuz", "olumsuz": "olumsuz", "notr": "nötr", "olumlu": "olumlu",
              "cok_olumlu": "çok olumlu"}[a["duygu"]]
-    out = [f"📰 {name} · haber analizi ({n['time']}, son 7 gün)", "", LABEL[n["decision"]],
+    ai = a.get("yontem") == "yapayzeka"
+    out = [f"📰 {name} · haber analizi ({n['time']}, son 7 gün) · "
+           + ("yapay zekâ" if ai else "anahtar kelime analizi (ücretsiz)"), "", LABEL[n["decision"]],
            f"İlgili haber: {a['ilgili_haber_sayisi']} / {len(n['items'])} · genel ton: {duygu} · "
-           f"yapay zekânın güveni: {a['guven']}", "", a["ozet"]]
+           f"güven: {a['guven']}", "", a["ozet"]]
     if a["olaylar"]:
         out += ["", "Önemli olaylar:"]
         icon = {"olumlu": "🟢", "olumsuz": "🔴", "notr": "⚪"}
@@ -252,8 +418,13 @@ def format_news(name, n) -> str:
     if n["decision"] == "engelle":
         out.append("Bot kuralı: " + ("bu hissede yeni alım sinyalleri BEKLETİLİYOR (HABER_FILTRESI=engelle)."
                                      if mode == "engelle" else "sinyaller için uyarı gösteriliyor (HABER_FILTRESI=uyari)."))
-    out += ["", "ℹ️ Haber başlıklarının yapay zekâ yorumudur; hatalı veya eksik olabilir. "
-                "Haberlerin geçmiş etkisi test edilemedi. Yatırım tavsiyesi değildir."]
+    if not ai:
+        out += ["", "Başlıklar:"] + [f"• {x['title'][:90]} ({x['source']})" for x in n["items"]
+                                      if relevant(x["title"], n.get("symbol", name))][:8]
+    out += ["", ("ℹ️ Haber başlıklarının yapay zekâ yorumudur; " if ai else
+                 "ℹ️ Anahtar kelime analizi bağlamı anlamaz (ör. bir listede adı geçen şirketi, haberin "
+                 "gövdesini göremez); ") + "hatalı veya eksik olabilir. Haberlerin geçmiş etkisi test edilemedi. "
+            "Yatırım tavsiyesi değildir."]
     return "\n".join(out)
 
 

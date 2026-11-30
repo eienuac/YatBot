@@ -415,8 +415,8 @@ def cmd_kapat(store, data, args):
 def cmd_haber(store, data, args):
     _need(args, 1, "/haber THYAO")
     if not news.enabled():
-        raise UserError("Haber analizi kapalı. .env dosyasına ANTHROPIC_API_KEY=... yaz ve botu yeniden başlat "
-                        "(anahtar: console.anthropic.com → API Keys). HABER_FILTRESI=kapali ise de kapalıdır.")
+        raise UserError("Haber analizi kapalı (HABER_FILTRESI=kapali veya HABER_ANALIZ=yapayzeka ama "
+                        "ANTHROPIC_API_KEY yok). .env dosyasını kontrol et.")
     market, symbol = _resolve(data, args[0])
     refresh = len(args) > 1 and args[1].lower() in ("yenile", "guncelle", "güncelle")
     d1 = data.candles(market, symbol, "1d", analysis.LOOKBACK)

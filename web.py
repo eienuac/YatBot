@@ -221,7 +221,7 @@ def _news_json(n):
 @app.get("/api/news")
 def api_news(q: str, refresh: bool = False):
     if not news.enabled():
-        raise HTTPException(400, "Haber analizi kapalı: .env dosyasına ANTHROPIC_API_KEY ekleyip yeniden başlat.")
+        raise HTTPException(400, "Haber analizi kapalı (.env: HABER_FILTRESI / HABER_ANALIZ ayarlarını kontrol et).")
     market, symbol = _resolve(q)
     try:
         n = news.get(store, market, symbol, refresh=refresh)
