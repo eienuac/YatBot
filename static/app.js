@@ -159,7 +159,7 @@ let CURRENT = null;
 function chartOpts(el, extra = {}) {
   return Object.assign({
     width: el.clientWidth, height: el.clientHeight,
-    layout: { background: { color: css("--surface") }, textColor: css("--muted"), fontFamily: "system-ui, sans-serif" },
+    layout: { background: { color: "transparent" }, textColor: css("--muted"), fontFamily: "Inter, system-ui, sans-serif" },
     grid: { vertLines: { color: css("--chart-grid") }, horzLines: { color: css("--chart-grid") } },
     rightPriceScale: { borderColor: css("--border") },
     timeScale: { borderColor: css("--border") },
@@ -464,7 +464,7 @@ async function runBacktest() {
   if (btChart) { btChart.chart.remove(); charts = charts.filter((c) => c !== btChart); }
   const el = $("#chart-bt");
   if (!window.LightweightCharts) return;
-  const chart = LightweightCharts.createChart(el, chartOpts(el, { rightPriceScale: { borderColor: css("--border"), mode: 1 } }));
+  const chart = LightweightCharts.createChart(el, chartOpts(el, { rightPriceScale: { borderColor: css("--border"), mode: 1 }, timeScale: { borderColor: css("--border"), minBarSpacing: 0.05 } }));
   btChart = { chart, el };
   charts.push(btChart);
   const add = (data, color, w = 2) => { const s = chart.addLineSeries({ color, lineWidth: w, priceLineVisible: false }); s.setData(data); };
@@ -477,9 +477,16 @@ function dedupe(pts) { const m = new Map(); pts.forEach((p) => m.set(p.time, p))
 $("#bt-form").addEventListener("submit", (e) => { e.preventDefault(); busy($("button[type=submit]", e.target), runBacktest); });
 
 /* ---------------- başlangıç ---------------- */
-(function init() {
+function route() {
   const h = decodeURIComponent(location.hash.slice(1));
-  if (h.startsWith("analiz/")) openAnalysis(h.slice(7));
-  else if (["firsat", "analiz", "pozisyon", "alarm", "backtest"].includes(h)) showTab(h);
+  if (h.startsWith("analiz/")) {
+    const s = h.slice(7);
+    if (!CURRENT || CURRENT.symbol !== s.toUpperCase()) openAnalysis(s);
+    else showTab("analiz");
+  } else if (["firsat", "analiz", "pozisyon", "alarm", "backtest"].includes(h)) showTab(h);
+}
+window.addEventListener("hashchange", route);
+(function init() {
+  route();
   alHelp();
 })();
