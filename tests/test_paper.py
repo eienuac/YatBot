@@ -12,7 +12,7 @@ DAY = 86400
 class Fake:
     """Sembol başına günlük mumları ve anlık fiyatları elle kontrol edilen veri."""
     def __init__(self, start=datetime(2026, 1, 5, 10, tzinfo=TZ).timestamp()):
-        self.c, self.px, self.t0 = {}, {}, start
+        self.c, self.px, self.t0, self.hourly = {}, {}, start, {}
 
     def series(self, sym, closes):
         t = [self.t0 + k * DAY for k in range(len(closes))]
@@ -21,7 +21,17 @@ class Fake:
         self.px[sym] = closes[-1]
 
     def candles(self, m, s, i, n):
-        return {k: v[-n:] for k, v in self.c[s].items()}
+        src = self.hourly[s] if i == "1h" and s in self.hourly else self.c[s]
+        return {k: v[-n:] for k, v in src.items()}
+
+    def hours(self, sym, rows):
+        """rows: [(gün indeksi, saat, o, h, l, c)] → saatlik mumlar (günlük mumun aynı günü)."""
+        H = {k: [] for k in "tohlcv"}
+        for j, hr, o, h, l, c in rows:
+            day = datetime.fromtimestamp(self.c[sym]["t"][j], TZ).replace(hour=hr, minute=0)
+            for k, v in zip("tohlcv", (day.timestamp(), o, h, l, c, 1.0)):
+                H[k].append(v)
+        self.hourly[sym] = H
 
     def price(self, m, s):
         return self.px[s]
@@ -178,3 +188,62 @@ def test_live_events_are_not_marked_late(setup):
     msgs = paper.tick(store, d, now=now_after(d) + 120, scan_fn=cand())
     assert msgs and not msgs[0].startswith("⏪") and "SİM SAT" in msgs[0]
     assert not paper.load(store)["trades"][-1]["late"]
+
+
+def _held_then(setup, closes, o=None, l=None):
+    """AAA alınmış, sonra kapalıyken yeni günler: son günün günlük değerleri ayarlanabilir."""
+    store, d = setup
+    paper.start(store, d, 50000, "uzun", "bist", now=0)
+    paper.tick(store, d, now=now_after(d), scan_fn=cand())             # 95 stopla alındı
+    d.series("AAA.IS", [100.0] * 30 + closes)
+    if o is not None:
+        d.c["AAA.IS"]["o"][-1] = o
+    if l is not None:
+        d.c["AAA.IS"]["l"][-1] = l
+    d.series("XU100.IS", [1000.0] * (30 + len(closes)))
+    return store, d
+
+
+def test_stop_found_in_hourly_with_exact_time(setup):
+    store, d = _held_then(setup, [99.0, 97.0], o=99.0, l=93.0)
+    j = 31
+    d.hours("AAA.IS", [(j, 10, 99, 99.5, 98, 98.5), (j, 14, 97, 97.2, 93, 96), (j, 17, 96, 97, 96, 97)]
+            + [(k, 10, 100, 101, 99, 100) for k in range(25, 31)])
+    msgs = paper.tick(store, d, now=now_after(d), scan_fn=lambda *a: [])
+    t = paper.load(store)["trades"][-1]
+    assert t["closed"].endswith("14:00") and t["reason"] in ("stop", "iz stop") and "saat" not in t["reason"]
+    assert abs(t["exit"] - paper.load(store)["trades"][-1]["exit"]) < 1e-9 and t["exit"] >= 94.9
+
+
+def test_stop_in_closing_auction_not_in_hourly(setup):
+    """Saatlik mumlarda dip yok ama gün stopun altında kapandı → kapanış seansında, kapanış fiyatından."""
+    store, d = _held_then(setup, [99.0, 94.0], o=99.0, l=94.0)
+    j = 31
+    d.hours("AAA.IS", [(j, 10, 99, 99.5, 97, 98), (j, 17, 97, 97.5, 96.5, 96.8)]
+            + [(k, 10, 100, 101, 99, 100) for k in range(25, 31)])
+    paper.tick(store, d, now=now_after(d), scan_fn=lambda *a: [])
+    t = paper.load(store)["trades"][-1]
+    assert "kapanış seansında" in t["reason"] and t["exit"] == 94.0 and t["closed"].endswith("18:00")
+
+
+def test_daily_low_not_in_hourly_still_sells(setup):
+    """Günlük dip stopu deldi ama saatlikte görünmüyor ve kapanış stopun üstünde → yine satılır (kaçırılmaz)."""
+    store, d = _held_then(setup, [99.0, 98.0], o=99.0, l=93.0)
+    j = 31
+    d.hours("AAA.IS", [(j, 10, 99, 99.5, 97, 98), (j, 17, 97, 98.5, 96.5, 98)]
+            + [(k, 10, 100, 101, 99, 100) for k in range(25, 31)])
+    paper.tick(store, d, now=now_after(d), scan_fn=lambda *a: [])
+    s = paper.load(store)
+    assert not s["positions"] and "saat bilinmiyor" in s["trades"][-1]["reason"]
+
+
+def test_hourly_split_scale_mismatch_is_aligned(setup):
+    """Yahoo saatlik veriyi bedelsize göre düzeltmemiş (1.3 kat yüksek): ölçeklenince stop doğru bulunur,
+    ölçeklenmeseydi stop hiç görülmezdi."""
+    store, d = _held_then(setup, [99.0, 97.0], o=99.0, l=93.0)
+    j, k = 31, 1.3
+    d.hours("AAA.IS", [(j, 10, 99 * k, 99.5 * k, 98 * k, 98.5 * k), (j, 15, 97 * k, 97.2 * k, 93 * k, 97 * k)]
+            + [(x, 10, 100 * k, 101 * k, 99 * k, 100 * k) for x in range(25, 31)])
+    paper.tick(store, d, now=now_after(d), scan_fn=lambda *a: [])
+    t = paper.load(store)["trades"][-1]
+    assert t["closed"].endswith("15:00") and "saat" not in t["reason"]

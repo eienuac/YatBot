@@ -266,24 +266,43 @@ def _pending(s, memo, now):
 
 
 def _stop_hit(memo, market, sym, c, j, stop, opened):
-    """j. gün içinde, alım anından SONRA stopun ilk değdiği saatlik mum: (an, satış fiyatı, saat biliniyor mu).
-    Alımdan sonra değmediyse None (gün ortasında başlatılan simülasyonda alımdan önceki dip sayılmaz)."""
+    """j. günde (günlük dip stopu deldiyse çağrılır) satışın anı, fiyatı ve notu: (an, fiyat, not) ya da None.
+    - Saatlik mumlarda alımdan sonra stopa değen ilk mum bulunursa: o saat, stop fiyatı (altında açıldıysa açılış).
+    - BIST'te saatlik mumlarda yok ama kapanış stopun altındaysa: dip 18:00-18:10 kapanış seansındadır → kapanıştan.
+    - Saatlik veride hiç görünmüyorsa (açılış seansı / veri farkı): yine satılır (gerçek stop emri çalışırdı), saat bilinmez.
+    - Alım günüyse (gün alımdan önce başladı) ve alımdan sonra değmediyse: None (dip alımdan önce olabilir).
+    Yahoo bazen günlük veriyi bedelsize göre düzeltip saatliği düzeltmiyor → saatlik, günün kapanışına göre ölçeklenir."""
     day_t = c["t"][j]
     lo_t = max(day_t, opened)
     hi_t = c["t"][j + 1] if j + 1 < len(c["t"]) else day_t + 86400
+    partial = opened > day_t
     try:
         h = memo.candles(market, sym, "1h", 1000)
     except Exception as e:
         log.info("Sim: %s saatlik veri yok (%s)", sym, e)
         h = None
-    if h and h["t"] and h["t"][0] <= day_t:
-        for k, t in enumerate(h["t"]):
-            if lo_t <= t + 3599 and t < hi_t and h["l"][k] <= stop:   # alımın olduğu saat dahil
-                return max(t, lo_t), min(stop, h["o"][k]) if t >= lo_t else stop, True
+    ks = [k for k, t in enumerate(h["t"]) if day_t <= t + 3599 and t < hi_t] if h and h["t"] and h["t"][0] <= day_t else []
+    if ks:
+        scale = c["c"][j] / h["c"][ks[-1]] if h["c"][ks[-1]] else 1.0
+        if abs(scale - 1) < 0.10:        # sadece bölünme/bedelsiz farkı (≥%10) düzeltilir, seans farkı değil
+            scale = 1.0
+        for k in ks:
+            t = h["t"][k]
+            if lo_t <= t + 3599 and h["l"][k] * scale <= stop:      # alımın olduğu saat dahil
+                return max(t, lo_t), (min(stop, h["o"][k] * scale) if t >= lo_t else stop), ""
+        if market == "bist" and c["c"][j] <= stop and close_ts(market, c, j) > opened:
+            return close_ts(market, c, j), c["c"][j], " (kapanış seansında)"
+        after = [k for k in ks if lo_t <= h["t"][k] + 3599]
+        if after:   # saatlik dip, günlük dibe çok yakın (fiyat adımı/yuvarlama farkı): dip o saatte
+            kmin = min(after, key=lambda k: h["l"][k])
+            if h["l"][kmin] * scale <= c["l"][j] * 1.005:
+                return max(h["t"][kmin], lo_t), stop, ""
+        if partial:
+            return None
+        return day_t, min(stop, c["o"][j]), " (gün içi, saat bilinmiyor)"
+    if partial:                          # saatlik veri yok ve gün alımdan önce başlamış: emin olamayız
         return None
-    if opened > day_t:          # saatlik veri yok ve gün alımdan önce başlamış: emin olamayız, sayma
-        return None
-    return day_t, min(stop, c["o"][j]), False
+    return day_t, min(stop, c["o"][j]), " (gün içi, saat bilinmiyor)"
 
 
 def _advance(s, memo, upto, cfg, now, out):
@@ -305,9 +324,9 @@ def _advance(s, memo, upto, cfg, now, out):
                 continue
             hit = _stop_hit(memo, m, sym, c, j, p["stop"], p.get("opened", 0)) if c["l"][j] <= p["stop"] else None
             if hit:
-                when, px, exact = hit
+                when, px, note = hit
                 reason = "stop" if p["stop"] <= p["stop0"] else "iz stop"
-                _sell(s, sym, px, reason if exact else reason + " (gün içi, saat bilinmiyor)", when, out, now)
+                _sell(s, sym, px, reason + note, when, out, now)
                 break
             p["hi"] = max(p["hi"], c["c"][j])
             if atr[j]:

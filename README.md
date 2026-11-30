@@ -102,7 +102,12 @@ kapalı kaldıysa, açılınca aradaki süre **bot açıkmış gibi** zaman sır
 - İz süren stop her günün kapanışına göre yükseltilir; süre dolan pozisyon o günün kapanışında satılır.
 - Kapalıyken çıkan **yeni sinyaller de alınır**: sinyal gününün kapanış fiyatından, o tarihle.
 - Hepsi tek bir "⏪ Bot kapalıyken geçen süre işlendi" Telegram mesajında, tarih ve saatleriyle gelir; web'de ⏪ işaretlidir.
-- En fazla son 60 gün oynatılır. Kripto saatlik verisi ~40 gün, BIST ~60 gün geriye gider.
+- **Stop kaçmaz:** karar günlük mumun dibine göre verilir (stop delindiyse kesin satılır); saatlik grafik sadece
+  saati bulmak için kullanılır. Saatlik mumlarda görünmeyen dipler (BIST kapanış seansı 18:00-18:10) kapanış
+  fiyatından satılır. Son 60 günlük gerçek veri kontrolü: BIST 3080 günün %94.5'inde tam saat, %5.4'ünde kapanış
+  seansı, kaçan 0 · kripto 1571 günün %100'ünde tam saat. Yahoo'nun bedelsiz düzeltmesi farkı otomatik hizalanır.
+- En fazla son 60 gün oynatılır. Saatlik veri kriptoda ~40, BIST'te ~60 gün geriye gider; daha eski günlerde
+  satış yine yapılır ama saat "bilinmiyor" yazar.
 Simülasyonu normalde Telegram botu ilerletir; sadece `web.bat` açıksa site ilerletir.
 
 ### 📂 Pozisyon takibi
