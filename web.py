@@ -342,8 +342,6 @@ def api_backtest(q: str, conds: str = ""):
     market, symbol = _resolve(q)
     cd = data.candles(market, symbol, "1d", 1300)
     name = display(symbol)
-    if len(cd["c"]) <= strategy.WARMUP + 20:
-        raise HTTPException(400, f"{name} için yeterli geçmiş yok (en az ~220 gün).")
     if conds.strip():
         try:
             cs = analysis.parse_conditions(conds.split())
@@ -352,6 +350,8 @@ def api_backtest(q: str, conds: str = ""):
         if any(x["i"] != "1d" for x in cs):
             raise HTTPException(400, "Backtest sadece günlük (1d) koşullarla çalışır.")
         return {"symbol": name, "text": backtest.conditions_report(name, cd, cs)}
+    if len(cd["c"]) <= strategy.WARMUP + 20:
+        raise HTTPException(400, backtest.short_history_msg(name, len(cd["c"]), strategy.WARMUP + 21))
     bench = c.bench_for(data, market, symbol, 1300)
     start = strategy.WARMUP
     bh = [{"time": _day(t), "value": round(100 * x / cd["c"][start], 3)}

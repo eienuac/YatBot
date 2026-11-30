@@ -5,6 +5,7 @@
 2) Koşul testi: /kosul koşulları her oluştuğunda fiyatın 5/10/20 gün sonra ne yaptığı.
 
 İleriye bakma yok: i. günün kararı sadece i. güne kadarki veriyle verilir."""
+import re
 from datetime import datetime
 
 import analysis
@@ -111,7 +112,7 @@ def _section(title, trades, bh=None, compare=None):
 def strategy_report(name, c, bench=None, market_filter=False) -> str:
     cl = c["c"]
     if len(cl) <= WARMUP + 20:
-        return f"⚠️ {name} için yeterli geçmiş yok (en az ~220 gün gerekir)."
+        return short_history_msg(name, len(cl), WARMUP + 21)
     start, end = WARMUP, len(cl) - 1
     bh = (cl[end] / cl[start] - 1) * 100
     out = [f"🧪 {name} · strateji backtest",
@@ -138,12 +139,34 @@ def strategy_report(name, c, bench=None, market_filter=False) -> str:
     return "\n".join(out)
 
 
+def cond_warmup(conds) -> int:
+    """Koşulların ihtiyaç duyduğu ısınma süresi: en uzun ortalama (ör. ma200 → 200) veya en az 60 gün
+    (RSI, MACD, ADX, Bollinger, stokastik için yeterli)."""
+    n = 60
+    for x in conds:
+        for side in (x["l"], x["r"]):
+            m = re.fullmatch(r"e?ma(\d+)", str(side))
+            if m:
+                n = max(n, int(m[1]) + 10)
+    return n
+
+
+def short_history_msg(name, n_have, n_need, conds_ok=True):
+    out = (f"⚠️ {name} için {n_have} günlük geçmiş var, bu test için en az {n_need} gün gerekiyor "
+           f"(~{n_need - n_have} işlem günü sonra yapılabilir).")
+    if conds_ok:
+        out += ("\nStratejiler (geri çekilme, kırılım, kısa vade) 200 günlük ortalamaya baktığı için uzun geçmiş ister; "
+                "yeni halka arz olan hisselerde bunun yerine koşul testi yapabilirsin, ör. rsi<30 veya fiyat>ma50.")
+    return out
+
+
 def conditions_report(name, c, conds) -> str:
     cl = c["c"]
-    if len(cl) <= WARMUP + 20:
-        return f"⚠️ {name} için yeterli geçmiş yok."
+    warm = cond_warmup(conds)
+    if len(cl) <= warm + 20:
+        return short_history_msg(name, len(cl), warm + 21, conds_ok=False)
     signals, prev = [], False
-    for i in range(WARMUP, len(cl)):
+    for i in range(warm, len(cl)):
         sub = {k: v[max(0, i - analysis.LOOKBACK + 1):i + 1] for k, v in c.items()}
         met = analysis.conditions_met(sub, conds)
         if met and not prev:
@@ -151,7 +174,7 @@ def conditions_report(name, c, conds) -> str:
         prev = bool(met)
     txt = " VE ".join(analysis.cond_text(x) for x in conds)
     out = [f"🧪 {name} · koşul backtest", f"Koşul: {txt}",
-           f"Dönem: {_date(c['t'][WARMUP])} – {_date(c['t'][-1])}",
+           f"Dönem: {_date(c['t'][warm])} – {_date(c['t'][-1])}",
            f"Koşulun yeni oluştuğu gün sayısı: {len(signals)}", ""]
     if not signals:
         out.append("Bu dönemde koşul hiç oluşmadı.")
@@ -159,7 +182,7 @@ def conditions_report(name, c, conds) -> str:
     out.append("Sinyalden sonra fiyat ne yaptı? (rastgele bir günle karşılaştırmalı)")
     for hz in HORIZONS:
         rets = [cl[i + hz] / cl[i] - 1 for i in signals if i + hz < len(cl)]
-        base = [cl[i + hz] / cl[i] - 1 for i in range(WARMUP, len(cl) - hz)]
+        base = [cl[i + hz] / cl[i] - 1 for i in range(warm, len(cl) - hz)]
         if not rets:
             continue
         up = sum(r > 0 for r in rets) / len(rets) * 100

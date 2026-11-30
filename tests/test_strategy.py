@@ -67,7 +67,7 @@ def test_backtest_strategy_runs():
         assert b["i"] > a["j"]                      # üst üste binen işlem yok
     text = backtest.strategy_report("TEST", c)
     assert "backtest" in text and "Al-ve-tut" in text or "hiç" in text
-    assert "yeterli geçmiş yok" in backtest.strategy_report("X", make_candles([1.0] * 100))
+    assert "100 günlük geçmiş var" in backtest.strategy_report("X", make_candles([1.0] * 100))
 
 
 def test_backtest_stop_logic():
