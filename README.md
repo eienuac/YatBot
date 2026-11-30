@@ -95,9 +95,14 @@ Bot her gün mumlar kapanınca (BIST ~18:30, kripto 03:00) tarar, sinyal verenle
 (risk %1, en fazla 1/5, en fazla 5 pozisyon, %0.1 komisyon), stopları her dakika kontrol eder, iz süren stopu her gün
 yükseltir. Her alım-satım Telegram'a bildirilir; web'de "🎮 Simülasyon" sekmesi. Gerçek emir gönderilmez.
 
-**Kayıtlıdır:** Simülasyon `fiyatbot.db` dosyasında tutulur; bilgisayarı ya da botu kapatıp açınca kaldığı yerden
-devam eder. Kapalı kalınan günler açılışta sırayla işlenir: stop o günlerde tetiklendiyse, borsadaki gerçek bir stop
-emri gibi stop fiyatından satılmış sayılır. Kapalıyken kaçan **yeni alım** sinyalleri geriye dönük alınmaz.
+**Kayıtlıdır ve kapalı kalınan süreyi oynatır:** Simülasyon `fiyatbot.db` dosyasında tutulur. Bilgisayar ya da bot
+kapalı kaldıysa, açılınca aradaki süre **bot açıkmış gibi** zaman sırasıyla oynatılır:
+- Açık pozisyonlarda stop o günlerde delindiyse, **saatlik grafikten** stopun değdiği saat bulunur ve o tarih/saatte
+  stop fiyatından satılmış sayılır (fiyat stopun altında açıldıysa açılış fiyatından, gerçek bir stop emri gibi).
+- İz süren stop her günün kapanışına göre yükseltilir; süre dolan pozisyon o günün kapanışında satılır.
+- Kapalıyken çıkan **yeni sinyaller de alınır**: sinyal gününün kapanış fiyatından, o tarihle.
+- Hepsi tek bir "⏪ Bot kapalıyken geçen süre işlendi" Telegram mesajında, tarih ve saatleriyle gelir; web'de ⏪ işaretlidir.
+- En fazla son 60 gün oynatılır. Kripto saatlik verisi ~40 gün, BIST ~60 gün geriye gider.
 Simülasyonu normalde Telegram botu ilerletir; sadece `web.bat` açıksa site ilerletir.
 
 ### 📂 Pozisyon takibi

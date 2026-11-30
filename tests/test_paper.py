@@ -122,9 +122,12 @@ def test_catch_up_after_downtime_sells_at_stop(setup):
     msgs = paper.tick(store, d, now=now_after(d), scan_fn=lambda *a: [])
     s = paper.load(store)
     t = s["trades"][-1]
-    assert not s["positions"] and t["reason"] == "stop (gün içi)"
-    assert -0.055 < t["ret"] < -0.05                                    # 95'ten satıldı, 80'den değil
-    assert s["last_tick"] == now_after(d) and any("SİM SAT" in m for m in msgs)
+    assert not s["positions"] and t["reason"] in ("stop", "iz stop")
+    assert -0.055 < t["ret"] < -0.04                                    # ~95'ten satıldı, 80'den değil
+    hit_day = datetime.fromtimestamp(d.c["AAA.IS"]["t"][-3]).strftime("%d.%m")
+    assert t["closed"].startswith(hit_day) and t["late"]               # stopun değdiği günün saatiyle
+    assert s["last_tick"] == now_after(d)
+    assert len(msgs) == 1 and msgs[0].startswith("⏪") and "SİM SAT" in msgs[0]   # tek özet mesajı
 
 
 def test_fx_falls_back_to_binance_and_no_crypto_buy_without_fx(setup):
@@ -138,3 +141,40 @@ def test_fx_falls_back_to_binance_and_no_crypto_buy_without_fx(setup):
     d.px["ETHUSDT"] = 2000.0
     paper.tick(store, d, now=now_after(d), scan_fn=cand("ETHUSDT", 1900.0, "crypto"))
     assert "ETHUSDT" not in paper.load(store)["positions"]             # kur yokken kripto alınmaz
+
+
+def test_replay_buys_missed_signal_at_that_days_close(setup):
+    """Bot 5 gün kapalı: 3. gün kapanışında sinyal çıktı → o günün kapanış fiyatından, o tarihle alınır,
+    sonraki günlerde de bot açıkmış gibi takip edilir."""
+    store, d = setup
+    paper.start(store, d, 50000, "uzun", "bist", now=0)
+    paper.tick(store, d, now=now_after(d), scan_fn=lambda *a: [])        # ilk tarama, sinyal yok
+    first_day = paper.load(store)["last_scan"]["bist"]
+    closes = [100.0] * 30 + [101.0, 102.0, 110.0, 112.0, 115.0]
+    d.series("AAA.IS", closes)
+    d.series("XU100.IS", [1000.0] * 35)
+    sig_day = datetime.fromtimestamp(d.c["AAA.IS"]["t"][32], TZ).strftime("%Y-%m-%d")
+
+    def scan(data, m, mode, at, store_):
+        day = datetime.fromtimestamp(at, TZ).strftime("%Y-%m-%d")
+        return [{"market": "bist", "symbol": "AAA.IS", "kind": "kirilim", "stop": 104.0, "risk": 0.05,
+                 "day": day}] if day == sig_day else []
+    s = paper.load(store); s["last_heavy"] = 0; paper.save(store, s)
+    msgs = paper.tick(store, d, now=now_after(d), scan_fn=scan)
+    s = paper.load(store)
+    p = s["positions"]["AAA.IS"]
+    assert first_day < sig_day and s["last_scan"]["bist"] > sig_day
+    assert p["entry"] == 110.0 and p["late"]                              # sinyal günü kapanışı, bugünkü 115 değil
+    assert p["opened_str"].startswith(datetime.fromtimestamp(d.c["AAA.IS"]["t"][32], TZ).strftime("%d.%m"))
+    assert p["days"] == 2 and p["last"] == 115.0                           # sonraki 2 gün işlendi
+    assert len(msgs) == 1 and msgs[0].startswith("⏪") and "SİM AL" in msgs[0]
+
+
+def test_live_events_are_not_marked_late(setup):
+    store, d = setup
+    paper.start(store, d, 50000, "uzun", "bist", now=0)
+    paper.tick(store, d, now=now_after(d), scan_fn=cand())
+    d.px["AAA.IS"] = 94.0
+    msgs = paper.tick(store, d, now=now_after(d) + 120, scan_fn=cand())
+    assert msgs and not msgs[0].startswith("⏪") and "SİM SAT" in msgs[0]
+    assert not paper.load(store)["trades"][-1]["late"]

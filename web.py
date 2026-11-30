@@ -388,7 +388,7 @@ def api_sim():
             "last_scan": s["last_scan"],
             "updated": datetime.fromtimestamp(s["last_tick"]).strftime("%d.%m %H:%M") if s.get("last_tick") else None,
             "positions": [{"symbol": display(k), "entry": p["entry"], "last": p["last"], "stop": p["stop"],
-                           "days": p["days"], "kind": p["kind"],
+                           "days": p["days"], "kind": p["kind"], "opened": p.get("opened_str"), "late": p.get("late", False),
                            "ret_pct": (p["qty"] * p["last"] * paper._factor(s, p["market"]) * (1 - paper.FEE) / p["cost"] - 1) * 100}
                           for k, p in s["positions"].items()],
             "trades": tr[-50:][::-1], "n_trades": len(tr), "wins": sum(t["pnl"] > 0 for t in tr),

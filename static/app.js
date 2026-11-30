@@ -339,7 +339,7 @@ async function loadSim() {
       <div class="row"><button class="ghost" data-sim="${s.active ? "durdur" : "devam"}">${s.active ? "Durdur" : "Devam et"}</button>
       <button class="ghost" data-sim="sifirla">Sıfırla</button></div></div>
     <p class="muted small">Piyasa: ${esc(s.market)} · başlangıç ${esc(s.started)} · aynı sürede ${bench}</p>
-    <p class="muted small">Kayıtlı · son güncelleme ${esc(s.updated || "henüz yok")} — botu kapatıp açınca kaldığı yerden devam eder</p>
+    <p class="muted small">Kayıtlı · son güncelleme ${esc(s.updated || "henüz yok")} — bilgisayar kapalı kalsa bile açılınca aradaki süre bot açıkmış gibi oynatılır (⏪ = sonradan işlendi)</p>
     <div class="grid4" style="margin-top:10px">
       <div class="stat"><div class="k">Bakiye</div><div class="v">${num(s.equity, 0)}${u}</div></div>
       <div class="stat"><div class="k">Kâr / zarar</div><div class="v">${pct(s.ret_pct, 2)}</div></div>
@@ -348,12 +348,12 @@ async function loadSim() {
     </div></div>`;
   h += `<div class="card"><h3>📂 Açık pozisyonlar (${s.positions.length}/5)</h3><div class="table-wrap"><table><thead><tr><th>Sembol</th><th>Tür</th>
     <th class="r">Giriş</th><th class="r">Fiyat</th><th class="r">K/Z</th><th class="r">Stop</th><th class="r">Gün</th></tr></thead><tbody>
-    ${s.positions.map((p) => `<tr><td><b>${esc(p.symbol)}</b></td><td>${esc(p.kind)}</td><td class="r">${num(p.entry)}</td><td class="r">${num(p.last)}</td>
+    ${s.positions.map((p) => `<tr><td><b>${esc(p.symbol)}</b>${p.opened ? `<div class="muted small">${p.late ? '<span title="Bot kapalıyken gerçekleşti; bot açılınca bot açıkmış gibi geriye dönük işlendi">⏪</span> ' : ""}alış ${esc(p.opened)}</div>` : ""}</td><td>${esc(p.kind)}</td><td class="r">${num(p.entry)}</td><td class="r">${num(p.last)}</td>
       <td class="r">${pct(p.ret_pct)}</td><td class="r">${num(p.stop)}</td><td class="r">${p.days}</td></tr>`).join("") || `<tr><td colspan="7" class="empty">Açık pozisyon yok.</td></tr>`}
     </tbody></table></div><p class="muted small">Son tarama: ${esc(Object.entries(s.last_scan).map(([k, v]) => k + " " + v).join(" · ") || "ilk tarama birkaç dakika içinde")}</p></div>`;
   h += `<div class="card"><h3>📜 Kapanan işlemler</h3><div class="table-wrap"><table><thead><tr><th>Sembol</th><th>Açılış</th><th>Kapanış</th>
     <th class="r">Giriş</th><th class="r">Çıkış</th><th class="r">Sonuç</th><th>Neden</th></tr></thead><tbody>
-    ${s.trades.map((t) => `<tr><td><b>${esc(t.symbol)}</b></td><td>${esc(t.opened)}</td><td>${esc(t.closed)}</td><td class="r">${num(t.entry)}</td>
+    ${s.trades.map((t) => `<tr><td><b>${esc(t.symbol)}</b></td><td>${t.late_open ? '<span title="Bot kapalıyken gerçekleşti; bot açılınca bot açıkmış gibi geriye dönük işlendi">⏪</span> ' : ""}${esc(t.opened)}</td><td>${t.late ? '<span title="Bot kapalıyken gerçekleşti; bot açılınca bot açıkmış gibi geriye dönük işlendi">⏪</span> ' : ""}${esc(t.closed)}</td><td class="r">${num(t.entry)}</td>
       <td class="r">${num(t.exit)}</td><td class="r">${pct(t.ret * 100)} <span class="muted small">(${num(t.pnl, 0)}${u})</span></td><td>${esc(t.reason)}</td></tr>`).join("") || `<tr><td colspan="7" class="empty">Henüz yok.</td></tr>`}
     </tbody></table></div></div>`;
   out.innerHTML = h;
