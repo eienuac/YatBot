@@ -4,4 +4,6 @@ requests
 yfinance
 matplotlib
 tzdata
+fastapi
+uvicorn
 pytest

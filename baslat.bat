@@ -13,5 +13,9 @@ if not exist .env (
     pause
     exit /b
 )
+echo Web sitesi ayri pencerede baslatiliyor: http://localhost:8000
+start "YatBot Web" .venv\Scripts\python web.py
+timeout /t 3 /nobreak >nul
+start "" http://localhost:8000
 .venv\Scripts\python bot.py
 pause

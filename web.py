@@ -1,0 +1,340 @@
+"""YatBot web arayüzü. Çalıştır: python web.py  → tarayıcıda http://localhost:8000
+
+Telegram botuyla aynı kodu ve aynı veritabanını (fiyatbot.db) kullanır.
+Bildirimler (alarm, stop, kısmi kâr) Telegram botundan gelir; site sadece arayüzdür.
+
+.env ayarları:
+  WEB_HOST=127.0.0.1   (sadece bu bilgisayar)  ·  0.0.0.0 (aynı ağdaki telefon / sunucu)
+  WEB_PORT=8000
+  WEB_PASSWORD=...     (doluysa site şifre sorar; 0.0.0.0 ile kullanırken mutlaka doldur)
+"""
+import hashlib
+import hmac
+import os
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+
+import analysis
+import backtest
+import commands as c
+import engine
+import positions
+import scanner
+import strategy
+from data import MarketData, display, unit
+from indicators import bollinger_series, macd_series, rsi_series, sma_series
+from storage import Store
+
+load_dotenv()
+TZ = ZoneInfo("Europe/Istanbul")
+HERE = Path(__file__).parent
+PASSWORD = os.environ.get("WEB_PASSWORD", "").strip()
+SECRET = hashlib.sha256(("yatbot:" + PASSWORD + os.environ.get("TELEGRAM_TOKEN", "")).encode()).hexdigest()
+
+app = FastAPI(title="YatBot", docs_url=None, redoc_url=None)
+store = Store(str(HERE / "fiyatbot.db"))
+data = MarketData()
+_scan_lock = threading.Lock()
+SCAN_CACHE: dict = {}
+
+
+# ---------------------------------------------------------------- şifre
+def _token():
+    return hmac.new(SECRET.encode(), b"oturum", hashlib.sha256).hexdigest()
+
+
+@app.middleware("http")
+async def auth(request: Request, call_next):
+    if not PASSWORD or request.url.path in ("/login", "/static/style.css"):
+        return await call_next(request)
+    if hmac.compare_digest(request.cookies.get("yb", ""), _token()):
+        return await call_next(request)
+    if request.url.path.startswith("/api/"):
+        return JSONResponse({"error": "Giriş gerekli"}, status_code=401)
+    return RedirectResponse("/login")
+
+
+LOGIN_HTML = """<!doctype html><html lang="tr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>YatBot · Giriş</title>
+<link rel="stylesheet" href="/static/style.css"></head><body class="login">
+<form method="post" action="/login" class="card login-card"><h1>YatBot</h1>
+<input type="password" name="password" placeholder="Şifre" autofocus required>{err}
+<button type="submit">Giriş</button></form></body></html>"""
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page():
+    return LOGIN_HTML.format(err="")
+
+
+@app.post("/login")
+async def login(request: Request):
+    form = await request.body()
+    from urllib.parse import parse_qs
+    pw = parse_qs(form.decode()).get("password", [""])[0]
+    if PASSWORD and hmac.compare_digest(pw, PASSWORD):
+        r = RedirectResponse("/", status_code=303)
+        r.set_cookie("yb", _token(), httponly=True, samesite="lax", max_age=30 * 86400)
+        return r
+    time.sleep(1)  # deneme-yanılmayı yavaşlat
+    return HTMLResponse(LOGIN_HTML.format(err='<p class="err">Şifre yanlış</p>'), status_code=401)
+
+
+# ---------------------------------------------------------------- yardımcılar
+def _resolve(q):
+    try:
+        return data.resolve(q)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+
+
+def _cmd(fn, args):
+    try:
+        return {"message": fn(store, data, args)}
+    except c.UserError as e:
+        raise HTTPException(400, str(e))
+
+
+def _day(ts):
+    return datetime.fromtimestamp(ts, TZ).strftime("%Y-%m-%d")
+
+
+def _pct(a, b):
+    return None if a is None or not b else (a / b - 1) * 100
+
+
+def _series(times, vals):
+    return [{"time": t, "value": round(v, 6)} for t, v in zip(times, vals) if v is not None]
+
+
+def _checks(items):
+    return [{"name": x.name, "ok": x.ok, "detail": x.detail, "required": x.required, "info": x.info}
+            for x in items]
+
+
+def _regime(reg):
+    label, note = strategy.REGIMES.get(reg, ("❔ Hesaplanamadı", "Veri yetersiz"))
+    return {"key": reg, "label": label, "note": note}
+
+
+# ---------------------------------------------------------------- sayfa
+@app.get("/", response_class=HTMLResponse)
+def index():
+    return FileResponse(HERE / "static" / "index.html")
+
+
+app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+
+
+# ---------------------------------------------------------------- fırsat taraması
+def _scan_row(m, s, st, bo):
+    rs = next((x for x in st.checks if x.info), None)
+    return {
+        "symbol": display(s), "market": m, "unit": unit(m, s), "price": st.price,
+        "verdict": st.verdict, "verdict_label": strategy.LABELS[st.verdict], "regime": _regime(st.regime),
+        "stop_pct": _pct(st.stop, st.price), "target_pct": _pct(st.target, st.price), "rr": st.rr,
+        "rs": None if rs is None else rs.ok,
+        "missing": [x.name for x in st.checks if x.required and not x.ok] if st.verdict != "veri" else [],
+        "breakout": bo.ok, "bo_stop_pct": _pct(bo.stop, bo.price) if bo.ok else None,
+    }
+
+
+@app.get("/api/scan")
+def api_scan(scope: str = "hepsi", refresh: bool = False):
+    if scope not in scanner.SCOPES:
+        raise HTTPException(400, "Kapsam: hepsi, bist veya kripto")
+    cached = SCAN_CACHE.get(scope)
+    if cached and not refresh:
+        return cached
+    with _scan_lock:  # aynı anda tek tarama
+        t0 = time.time()
+        results, failed, market_state = scanner.scan(data, scope, extra=store.watchlist())
+        out = {"time": datetime.now(TZ).strftime("%d.%m.%Y %H:%M"), "seconds": round(time.time() - t0, 1),
+               "failed": failed, "rows": [_scan_row(*r) for r in results],
+               "market": None if market_state is None else {"ok": market_state[0], "detail": market_state[1]}}
+        SCAN_CACHE[scope] = out
+        return out
+
+
+# ---------------------------------------------------------------- hisse analizi
+@app.get("/api/analyze")
+def api_analyze(q: str):
+    market, symbol = _resolve(q)
+    d1 = data.candles(market, symbol, "1d", analysis.LOOKBACK)
+    if len(d1["c"]) < 30:
+        raise HTTPException(400, "Bu sembol için yeterli geçmiş yok.")
+    bench = c.bench_for(data, market, symbol)
+    n = len(d1["c"])
+    if n > strategy.WARMUP:
+        P = strategy.Prepared(d1, bench, market_filter=(market == "bist"))
+        st, bo = strategy.setup_at(P, n - 1), strategy.breakout_at(P, n - 1)
+    else:
+        st, bo = strategy.Setup("veri", d1["c"][-1]), strategy.Breakout(False, d1["c"][-1], None, [], None)
+    sup, res = strategy.levels(d1, n=4)
+    t = [_day(x) for x in d1["t"]]
+    cl = d1["c"]
+    _, bu, bl = bollinger_series(cl)
+    try:
+        price = data.price(market, symbol)
+    except Exception:
+        price = cl[-1]
+    report, _ = analysis.report(data, market, symbol)
+    return {
+        "symbol": display(symbol), "full": symbol, "market": market, "unit": unit(market, symbol),
+        "price": price, "regime": _regime(st.regime or bo.regime),
+        "setup": {"verdict": st.verdict, "label": strategy.LABELS[st.verdict], "checks": _checks(st.checks),
+                  "stop": st.stop, "target": st.target, "rr": st.rr,
+                  "market": None if st.market is None else {"ok": st.market[0], "detail": st.market[1]}},
+        "breakout": {"ok": bo.ok, "stop": bo.stop, "checks": _checks(bo.checks)},
+        "levels": {"support": sup, "resistance": res},
+        "report": report,
+        "candles": [{"time": a, "open": o, "high": h, "low": l, "close": x}
+                    for a, o, h, l, x in zip(t, d1["o"], d1["h"], d1["l"], cl)],
+        "volume": [{"time": a, "value": v, "up": x >= o} for a, v, x, o in zip(t, d1["v"], cl, d1["o"])],
+        "ma20": _series(t, sma_series(cl, 20)), "ma50": _series(t, sma_series(cl, 50)),
+        "ma200": _series(t, sma_series(cl, 200)),
+        "bb_up": _series(t, bu), "bb_lo": _series(t, bl),
+        "rsi": _series(t, rsi_series(cl)), "macd": _series(t, macd_series(cl)[2]),
+        "trail_atr": strategy.TRAIL_ATR,
+    }
+
+
+# ---------------------------------------------------------------- pozisyonlar
+@app.get("/api/positions")
+def api_positions():
+    out = []
+    for p in store.positions():
+        try:
+            price = data.price(p.market, p.symbol)
+        except Exception:
+            price = None
+        out.append({"id": p.id, "symbol": display(p.symbol), "market": p.market, "unit": unit(p.market, p.symbol),
+                    "entry": p.entry, "price": price, "pnl_pct": _pct(price, p.entry),
+                    "stop": p.stop, "initial_stop": p.initial_stop, "stop_dist_pct": _pct(p.stop, price),
+                    "locked_pct": _pct(p.stop, p.entry), "high_close": p.high_close, "last_day": p.last_day,
+                    "alerted": p.alerted, "partial": p.partial, "partial_done": p.partial_done,
+                    "partial_target": positions.partial_target(p) if p.partial else None})
+    return {"positions": out, "trail_atr": strategy.TRAIL_ATR}
+
+
+@app.post("/api/positions")
+async def api_position_add(request: Request):
+    b = await request.json()
+    args = [str(b.get("symbol", "")).strip(), str(b.get("entry", "")).strip()]
+    if b.get("stop") not in (None, ""):
+        args.append(str(b["stop"]))
+    if b.get("partial"):
+        args.append("kismi")
+    return _cmd(c.cmd_pozisyon, args)
+
+
+@app.delete("/api/positions/{pid}")
+def api_position_close(pid: int, exit: str | None = None):
+    return _cmd(c.cmd_kapat, [str(pid)] + ([exit] if exit else []))
+
+
+# ---------------------------------------------------------------- alarmlar ve takip listesi
+ALERT_KINDS = {"alarm": c.cmd_alarm, "degisim": c.cmd_degisim, "rsi": c.cmd_rsi,
+               "kesisim": c.cmd_kesisim, "kosul": c.cmd_kosul}
+
+
+@app.get("/api/alerts")
+def api_alerts():
+    return {"alerts": [{"id": a.id, "kind": a.kind, "text": engine.describe(a), "armed": a.armed}
+                       for a in store.alerts()],
+            "watchlist": [{"symbol": display(s), "full": s, "market": m} for m, s in store.watchlist()],
+            "summary_time": store.get("summary_time"), "auto_scan": store.get("auto_scan"),
+            "indicators": analysis.INDICATORS}
+
+
+@app.post("/api/alerts")
+async def api_alert_add(request: Request):
+    b = await request.json()
+    fn = ALERT_KINDS.get(b.get("kind"))
+    if not fn:
+        raise HTTPException(400, "Bilinmeyen alarm türü")
+    return _cmd(fn, str(b.get("args", "")).split())
+
+
+@app.delete("/api/alerts/{aid}")
+def api_alert_delete(aid: int):
+    return _cmd(c.cmd_sil, [str(aid)])
+
+
+@app.post("/api/watchlist")
+async def api_watch(request: Request):
+    b = await request.json()
+    return _cmd(c.cmd_takip, str(b.get("symbols", "")).split())
+
+
+@app.delete("/api/watchlist/{sym}")
+def api_unwatch(sym: str):
+    return _cmd(c.cmd_cikar, [sym])
+
+
+# ---------------------------------------------------------------- backtest
+def _equity(c_, trades, start):
+    """İşlemler art arda yapılsaydı 100 birimin seyri (çıkış günlerinde)."""
+    eq, pts = 100.0, [{"time": _day(c_["t"][start]), "value": 100.0}]
+    for t in trades:
+        if t["reason"] == "açık":
+            continue
+        eq *= 1 + t["ret"]
+        pts.append({"time": _day(c_["t"][t["j"]]), "value": round(eq, 3)})
+    return pts
+
+
+@app.get("/api/backtest")
+def api_backtest(q: str, conds: str = ""):
+    market, symbol = _resolve(q)
+    cd = data.candles(market, symbol, "1d", 1300)
+    name = display(symbol)
+    if len(cd["c"]) <= strategy.WARMUP + 20:
+        raise HTTPException(400, f"{name} için yeterli geçmiş yok (en az ~220 gün).")
+    if conds.strip():
+        try:
+            cs = analysis.parse_conditions(conds.split())
+        except analysis.ConditionError as e:
+            raise HTTPException(400, str(e))
+        if any(x["i"] != "1d" for x in cs):
+            raise HTTPException(400, "Backtest sadece günlük (1d) koşullarla çalışır.")
+        return {"symbol": name, "text": backtest.conditions_report(name, cd, cs)}
+    bench = c.bench_for(data, market, symbol, 1300)
+    start = strategy.WARMUP
+    bh = [{"time": _day(t), "value": round(100 * x / cd["c"][start], 3)}
+          for t, x in zip(cd["t"][start:], cd["c"][start:])]
+    out = {"symbol": name, "unit": unit(market, symbol), "from": _day(cd["t"][start]), "to": _day(cd["t"][-1]),
+           "buy_hold": bh, "strategies": []}
+    for kind, label, mf in (("geri", "📉 Geri çekilme" + (" + piyasa filtresi" if market == "bist" else ""),
+                             market == "bist"), ("kirilim", "🚀 Kırılım", False)):
+        tr = backtest.simulate(cd, "iz", bench, kind=kind, market_filter=mf)
+        s = backtest._summary(tr)
+        out["strategies"].append({
+            "kind": kind, "label": label, "equity": _equity(cd, tr, start),
+            "stats": None if not s else {"n": s["n"], "win": s["win"], "avg": s["avg"], "total": s["total"],
+                                         "days": s["days"]},
+            "trades": [{"date": t["date"], "entry": t["entry"], "exit": t["exit"], "ret": t["ret"],
+                        "reason": t["reason"], "days": t["days"]} for t in tr]})
+    return out
+
+
+def main():
+    import uvicorn
+    host = os.environ.get("WEB_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    port = int(os.environ.get("WEB_PORT", "8000"))
+    if host != "127.0.0.1" and not PASSWORD:
+        print("⚠️  WEB_HOST dışarıya açık ama WEB_PASSWORD boş! Ağdaki herkes siteye girebilir.")
+    print(f"YatBot web: http://{'localhost' if host in ('127.0.0.1', '0.0.0.0') else host}:{port}")
+    uvicorn.run(app, host=host, port=port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

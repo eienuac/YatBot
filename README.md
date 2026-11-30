@@ -1,7 +1,7 @@
 # YatBot · Kişisel Borsa ve Kripto Analiz Botu
 
-Telegram üzerinden çalışan, **BIST** ve **kripto** için teknik analiz yapan, fırsat tarayan,
-alarm kuran ve aldığın pozisyonların stopunu her gün otomatik takip eden kişisel bot.
+Telegram ve **web sitesi** üzerinden çalışan, **BIST** ve **kripto** için teknik analiz yapan,
+fırsat tarayan, alarm kuran ve aldığın pozisyonların stopunu her gün otomatik takip eden kişisel bot.
 
 > ⚠️ **Yatırım tavsiyesi değildir.** Kural tabanlı bir kontrol ve uyarı aracıdır. BIST verisi
 > ~15 dk gecikmelidir; Yahoo Finance resmi olmayan bir kaynaktır ve sadece kişisel kullanım içindir.
@@ -37,6 +37,27 @@ bilgisayar uyursa bot da durur (Ayarlar → Sistem → Güç → Uyku: Hiçbir z
 
 **Güncelleme:** yeni dosyaları klasörün üstüne kopyala; `.env` ve `fiyatbot.db`'ye dokunma
 (ayarların, alarmların ve pozisyonların onlarda). `baslat.bat` eksik kütüphaneleri kendisi kurar.
+
+## Web sitesi
+
+`baslat.bat` botla birlikte web sitesini de ayrı bir pencerede başlatır ve tarayıcıda
+**http://localhost:8000** adresini açar. Sadece siteyi açmak için `web.bat`.
+
+| Sayfa | İçerik |
+|---|---|
+| 🔎 Fırsatlar | Tarama; geri çekilme ve kırılım listeleri, piyasa filtresi, sıralanabilir/aranabilir tablo |
+| 🔍 Analiz | Etkileşimli grafik (mumlar, MA20/50/200, Bollinger, destek/direnç, stop, hacim, RSI, MACD), şartlar, seviyeler |
+| 📂 Pozisyonlar | Pozisyon ekle/kapat, kâr/zarar, güncel stop, kısmi kâr durumu |
+| 🔔 Alarmlar | Alarm kur/sil (fiyat, değişim, RSI, kesişim, kombine), takip listesi |
+| 🧪 Backtest | İki stratejinin sermaye eğrisi, istatistikler, işlem listesi; koşul testi |
+
+Site ve Telegram botu **aynı veritabanını** kullanır: birinden eklenen pozisyon/alarm diğerinde görünür.
+Bildirimler (alarm, stop, kısmi kâr) Telegram botundan gelir; bot açık olmalıdır.
+
+**Telefondan açmak (aynı Wi-Fi):** `.env` içinde `WEB_HOST=0.0.0.0` ve mutlaka bir
+`WEB_PASSWORD=...` yaz, botu yeniden başlat. Telefonda `http://BILGISAYAR_IP:8000` adresini aç
+(IP'yi Windows'ta `ipconfig` komutundaki "IPv4 Address" satırından öğrenirsin).
+Windows güvenlik duvarı ilk seferde izin isteyebilir: "Özel ağlar"a izin ver.
 
 ## Komutlar
 
@@ -154,6 +175,7 @@ ortamında risksiz getiri de iyi bir kıyas noktasıdır.
 | Dosya | İçerik |
 |---|---|
 | `bot.py` | Telegram bağlantısı, komut menüsü, zamanlanmış işler |
+| `web.py`, `static/` | Web sitesi (FastAPI arka uç + tek sayfalık arayüz, Lightweight Charts) |
 | `commands.py` | Komutların mantığı |
 | `strategy.py` | Geri çekilme ve kırılım kuralları, piyasa filtresi, grafik türü, destek/direnç |
 | `scanner.py` | `/firsat` taraması (taranan BIST listesi `BIST_UNIVERSE`) |

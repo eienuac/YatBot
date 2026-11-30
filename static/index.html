@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>YatBot</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div class="brand"><h1>YatBot</h1><span class="muted small">BIST + kripto analiz · yatırım tavsiyesi değildir</span></div>
+    <nav>
+      <button data-tab="firsat" class="active">🔎 Fırsatlar</button>
+      <button data-tab="analiz">🔍 Analiz</button>
+      <button data-tab="pozisyon">📂 Pozisyonlar</button>
+      <button data-tab="alarm">🔔 Alarmlar</button>
+      <button data-tab="backtest">🧪 Backtest</button>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <!-- ================= FIRSATLAR ================= -->
+  <section class="tab" id="tab-firsat">
+    <div class="card row">
+      <select id="scan-scope" aria-label="Kapsam">
+        <option value="hepsi">BIST + Kripto</option>
+        <option value="bist">Sadece BIST</option>
+        <option value="kripto">Sadece kripto</option>
+      </select>
+      <button class="primary" id="scan-btn">Tara</button>
+      <span class="muted small" id="scan-info">77 BIST hissesi + en hacimli 40 coin + takip listen taranır (10-30 sn).</span>
+    </div>
+    <div id="scan-market"></div>
+    <div id="scan-summary" class="grid4"></div>
+    <div class="grid2">
+      <div class="card"><h3>📉 Geri çekilme · alıma uygun</h3><div id="list-uygun" class="small"></div></div>
+      <div class="card"><h3>🚀 Kırılım · yükselen trendde zirve + hacim</h3><div id="list-kirilim" class="small"></div></div>
+    </div>
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <h3>Tüm semboller</h3>
+        <div class="row">
+          <input id="scan-search" placeholder="Ara: THYAO, BTC…" aria-label="Ara">
+          <select id="scan-filter" aria-label="Filtre">
+            <option value="">Hepsi</option>
+            <option value="sinyal">Sinyal verenler</option>
+            <option value="yakin">Uygun / bekleyen / 1 şart eksik</option>
+            <option value="yukselen">📈 Yükselen trend</option>
+            <option value="dusen">📉 Düşen trend</option>
+          </select>
+        </div>
+      </div>
+      <div class="table-wrap" style="margin-top:10px">
+        <table id="scan-table">
+          <thead><tr>
+            <th data-k="symbol">Sembol</th><th data-k="regime">Grafik</th><th data-k="verdict">Geri çekilme</th>
+            <th data-k="breakout">Kırılım</th><th data-k="price" class="r">Fiyat</th><th data-k="stop_pct" class="r">Stop</th>
+            <th data-k="target_pct" class="r">İlk direnç</th><th data-k="rr" class="r">R/R</th><th data-k="rs">Endekse göre</th><th>Eksik şart</th>
+          </tr></thead>
+          <tbody><tr><td colspan="10" class="empty">Taramak için “Tara”ya bas.</td></tr></tbody>
+        </table>
+      </div>
+      <p class="muted small">Satıra tıkla → grafik ve detaylı analiz.</p>
+    </div>
+  </section>
+
+  <!-- ================= ANALİZ ================= -->
+  <section class="tab hidden" id="tab-analiz">
+    <form class="card row" id="an-form">
+      <input class="grow" id="an-q" placeholder="Sembol: THYAO, ASELS, BTC, ETH…" aria-label="Sembol" autocomplete="off">
+      <button class="primary" type="submit">Analiz et</button>
+    </form>
+    <div id="an-empty" class="card empty">Bir sembol yaz veya Fırsatlar listesinden birine tıkla.</div>
+    <div id="an-body" class="hidden">
+      <div class="card">
+        <div class="row" style="justify-content:space-between">
+          <div class="row"><h2 id="an-title"></h2><span id="an-price" class="num" style="font-size:18px;font-weight:700"></span></div>
+          <div class="row">
+            <button class="ghost" id="an-watch">👀 Takibe ekle</button>
+            <button class="ghost" id="an-pos">📂 Pozisyon ekle</button>
+            <button class="ghost" id="an-bt">🧪 Backtest</button>
+          </div>
+        </div>
+        <div id="an-regime" class="small" style="margin-top:6px"></div>
+      </div>
+      <div class="card">
+        <div class="legend" id="an-legend">
+          <span><i style="background:var(--ma20)"></i>MA20</span><span><i style="background:var(--ma50)"></i>MA50</span>
+          <span><i style="background:var(--ma200)"></i>MA200</span><span><i style="background:var(--muted)"></i>Bollinger</span>
+          <span><i style="background:var(--up)"></i>Destek</span><span><i style="background:var(--down)"></i>Direnç</span>
+          <span><i style="background:var(--warn)"></i>Stop</span>
+        </div>
+        <div id="chart-main" class="chart"></div>
+        <div class="muted small" style="margin-top:6px">RSI (14) · 30/70</div>
+        <div id="chart-rsi" class="chart"></div>
+        <div class="muted small" style="margin-top:6px">MACD histogramı</div>
+        <div id="chart-macd" class="chart"></div>
+      </div>
+      <div class="grid2">
+        <div class="card" id="an-setup"></div>
+        <div class="card" id="an-breakout"></div>
+      </div>
+      <div class="card"><details><summary>Tüm göstergeler (/check raporu)</summary><pre class="report" id="an-report"></pre></details></div>
+    </div>
+  </section>
+
+  <!-- ================= POZİSYONLAR ================= -->
+  <section class="tab hidden" id="tab-pozisyon">
+    <form class="card row" id="pos-form">
+      <input class="grow" name="symbol" placeholder="Sembol (THYAO)" required aria-label="Sembol">
+      <input class="grow" name="entry" placeholder="Giriş fiyatı" inputmode="decimal" required aria-label="Giriş fiyatı">
+      <input class="grow" name="stop" placeholder="Stop (boş = otomatik)" inputmode="decimal" aria-label="Stop">
+      <label class="check"><input type="checkbox" name="partial"> 1.5R'de yarısını sat bildirimi</label>
+      <button class="primary" type="submit">Pozisyon ekle</button>
+    </form>
+    <div class="banner warn small">Stop yükseltme ve "stop geldi / yarısını sat" bildirimleri Telegram botu açıkken çalışır. Bot emir göndermez; alım-satımı sen yaparsın.</div>
+    <div class="card">
+      <div class="row" style="justify-content:space-between"><h3>Açık pozisyonlar</h3><button class="ghost" id="pos-refresh">Yenile</button></div>
+      <div class="table-wrap" style="margin-top:10px">
+        <table><thead><tr>
+          <th>#</th><th>Sembol</th><th class="r">Giriş</th><th class="r">Fiyat</th><th class="r">K/Z</th>
+          <th class="r">Stop</th><th class="r">Stopa</th><th class="r">Stopta sonuç</th><th>Durum</th><th></th>
+        </tr></thead><tbody id="pos-body"></tbody></table>
+      </div>
+      <p class="muted small" id="pos-note"></p>
+    </div>
+  </section>
+
+  <!-- ================= ALARMLAR ================= -->
+  <section class="tab hidden" id="tab-alarm">
+    <form class="card row" id="al-form">
+      <select id="al-kind" aria-label="Alarm türü">
+        <option value="alarm">Fiyat eşiği</option>
+        <option value="degisim">Yüzde değişim</option>
+        <option value="rsi">RSI</option>
+        <option value="kesisim">Ortalama kesişimi</option>
+        <option value="kosul">Kombine koşul</option>
+      </select>
+      <input class="grow" id="al-args" placeholder="BTC > 100000" aria-label="Alarm" required>
+      <button class="primary" type="submit">Alarm kur</button>
+      <div class="muted small" id="al-help" style="flex-basis:100%"></div>
+    </form>
+    <div class="grid2">
+      <div class="card"><h3>🔔 Alarmlar</h3><ul class="list" id="al-list"></ul></div>
+      <div class="card">
+        <h3>👀 Takip listesi</h3>
+        <p class="muted small">Günlük özete ve taramaya her zaman dahil edilir.</p>
+        <form class="row" id="wl-form"><input class="grow" id="wl-input" placeholder="BTC THYAO ASELS" aria-label="Semboller"><button type="submit">Ekle</button></form>
+        <div class="chips" id="wl-chips" style="margin-top:10px"></div>
+        <p class="muted small" id="al-settings"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= BACKTEST ================= -->
+  <section class="tab hidden" id="tab-backtest">
+    <form class="card row" id="bt-form">
+      <input class="grow" id="bt-q" placeholder="Sembol: GEDIK" required aria-label="Sembol">
+      <input class="grow" id="bt-conds" placeholder="Koşullar (boş = stratejiler): rsi<30 fiyat>ma200" aria-label="Koşullar">
+      <button class="primary" type="submit">Test et</button>
+    </form>
+    <div id="bt-out"></div>
+  </section>
+</main>
+<div id="toast" class="hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
