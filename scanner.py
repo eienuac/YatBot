@@ -45,44 +45,42 @@ def crypto_universe(data, n=CRYPTO_TOP_N):
 
 
 def bist_batch(symbols):
-    """BIST günlük mumlarını tek istekte indirir: {sembol: mum verisi}."""
-    import yfinance as yf
+    """BIST günlük mumları: {sembol: mum verisi}. Önce Yahoo grafik servisine doğrudan (paralel),
+    eksik kalanlar için yfinance toplu indirme."""
     from data import yahoo_chart
     tickers = [s if s.endswith(".IS") else s + ".IS" for s in symbols]
-    try:
-        df = yf.download(tickers, period="2y", interval="1d", group_by="ticker",
-                         progress=False, threads=True, auto_adjust=True)
-    except Exception as e:
-        log.warning("Toplu BIST indirmesi başarısız: %s", e)
-        df = None
     out = {}
-    missing = []
-    for t in tickers:
+
+    def one(t):
         try:
-            sub = df[t].dropna(subset=["Close"])
-        except (KeyError, TypeError):
-            missing.append(t)
-            continue
-        if sub.empty:
-            missing.append(t)
-            continue
-        sub = sub.tail(LOOKBACK)
-        c = {"t": [ts.timestamp() for ts in sub.index], "o": sub["Open"].tolist(),
-             "h": sub["High"].tolist(), "l": sub["Low"].tolist(),
-             "c": sub["Close"].tolist(), "v": sub["Volume"].tolist()}
-        out[t] = c if t.startswith("XU") else adjust_splits(c)
-    if missing:  # yfinance'ın veremediklerini Yahoo grafik servisinden tek tek dene
-        def one(t):
-            try:
-                return t, yahoo_chart(t, "1d", "2y")
-            except Exception:
-                return t, None
-        with ThreadPoolExecutor(max_workers=6) as ex:
-            for t, c in ex.map(one, missing):
-                if c and c["c"]:
-                    c = {k: v[-LOOKBACK:] for k, v in c.items()}
-                    out[t] = c if t.startswith("XU") else adjust_splits(c)
-        log.info("BIST: %d sembol yedek yoldan alındı", sum(t in out for t in missing))
+            return t, yahoo_chart(t, "1d", "2y")
+        except Exception:
+            return t, None
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        for t, c in ex.map(one, tickers):
+            if c and c["c"]:
+                c = {k: v[-LOOKBACK:] for k, v in c.items()}
+                out[t] = c if t.startswith("XU") else adjust_splits(c)
+    missing = [t for t in tickers if t not in out]
+    if missing:
+        try:
+            import yfinance as yf
+            df = yf.download(missing, period="2y", interval="1d", group_by="ticker",
+                             progress=False, threads=True, auto_adjust=True)
+            for t in missing:
+                try:
+                    sub = (df[t] if len(missing) > 1 else df).dropna(subset=["Close"])
+                except (KeyError, TypeError):
+                    continue
+                if sub.empty:
+                    continue
+                sub = sub.tail(LOOKBACK)
+                c = {"t": [ts.timestamp() for ts in sub.index], "o": sub["Open"].tolist(),
+                     "h": sub["High"].tolist(), "l": sub["Low"].tolist(),
+                     "c": sub["Close"].tolist(), "v": sub["Volume"].tolist()}
+                out[t] = c if t.startswith("XU") else adjust_splits(c)
+        except Exception as e:
+            log.warning("yfinance toplu indirme başarısız: %s", e)
     return out
 
 

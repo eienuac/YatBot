@@ -18,6 +18,24 @@ _yahoo_session = requests.Session()
 _yahoo_session.headers["User-Agent"] = BROWSER_UA
 
 
+def yahoo_quote(symbol: str) -> float:
+    """Anlık (BIST'te ~15 dk gecikmeli) fiyat, Yahoo grafik servisinden doğrudan."""
+    err = None
+    for host in YAHOO_HOSTS:
+        try:
+            r = _yahoo_session.get(f"{host}/v8/finance/chart/{symbol}", params={"range": "1d", "interval": "1d"},
+                                   timeout=10)
+            r.raise_for_status()
+            res = (r.json().get("chart") or {}).get("result") or []
+            p = res[0]["meta"].get("regularMarketPrice") if res else None
+            if p:
+                return float(p)
+            raise LookupError("fiyat yok")
+        except Exception as e:
+            err = e
+    raise LookupError(f"{symbol} fiyatı alınamadı: {err}")
+
+
 def _period_seconds(period: str) -> int:
     n = int("".join(ch for ch in period if ch.isdigit()) or 1)
     unit = period.lstrip("0123456789")
@@ -79,31 +97,36 @@ class MarketData:
     # ---------- Yahoo ----------
     @staticmethod
     def _yahoo_candles(symbol, interval, period=None):
-        """Önce yfinance; boş/bozuk dönerse Yahoo grafik servisine doğrudan istek."""
+        """Önce Yahoo grafik servisine doğrudan istek (hızlı, çerez onayı istemez);
+        olmazsa yfinance. (Türkiye'den yfinance çerez onayına takılıp boş dönebiliyor.)"""
         c = None
         try:
-            import yfinance as yf
             if interval == "4h":  # Yahoo'da 4 saatlik mum yok, 1 saatlikten üret
-                df = yf.Ticker(symbol).history(period="180d", interval="1h")
-                if not df.empty:
-                    df = df.resample("4h").agg({"Open": "first", "High": "max", "Low": "min",
-                                                "Close": "last", "Volume": "sum"})
-            else:
-                df = yf.Ticker(symbol).history(period=period or YAHOO_PERIOD[interval], interval=interval)
-            df = df.dropna(subset=["Close"]) if not df.empty else df
-            if not df.empty:
-                c = {"t": [ts.timestamp() for ts in df.index], "o": df["Open"].tolist(),
-                     "h": df["High"].tolist(), "l": df["Low"].tolist(),
-                     "c": df["Close"].tolist(), "v": df["Volume"].tolist()}
-        except Exception as e:
-            log.info("yfinance %s başarısız (%s), doğrudan Yahoo deneniyor", symbol, e)
-        if c is None:
-            if interval == "4h":
                 c = _to_4h(yahoo_chart(symbol, "1h", "180d"))
             else:
                 c = yahoo_chart(symbol, interval, period or YAHOO_PERIOD[interval])
-            if not c["c"]:
-                return empty_candles()
+        except Exception as e:
+            log.info("Doğrudan Yahoo %s başarısız (%s), yfinance deneniyor", symbol, e)
+        if not c or not c["c"]:
+            c = None
+            try:
+                import yfinance as yf
+                if interval == "4h":
+                    df = yf.Ticker(symbol).history(period="180d", interval="1h")
+                    if not df.empty:
+                        df = df.resample("4h").agg({"Open": "first", "High": "max", "Low": "min",
+                                                    "Close": "last", "Volume": "sum"})
+                else:
+                    df = yf.Ticker(symbol).history(period=period or YAHOO_PERIOD[interval], interval=interval)
+                df = df.dropna(subset=["Close"]) if not df.empty else df
+                if not df.empty:
+                    c = {"t": [ts.timestamp() for ts in df.index], "o": df["Open"].tolist(),
+                         "h": df["High"].tolist(), "l": df["Low"].tolist(),
+                         "c": df["Close"].tolist(), "v": df["Volume"].tolist()}
+            except Exception as e:
+                log.info("yfinance %s başarısız: %s", symbol, e)
+        if not c:
+            return empty_candles()
         return adjust_splits(c) if symbol.endswith(".IS") and not symbol.startswith("XU") else c
 
     # ---------- ortak arayüz ----------
@@ -124,14 +147,18 @@ class MarketData:
     def price(self, market, symbol) -> float:
         if market == "crypto":
             return float(self._binance("/api/v3/ticker/price", {"symbol": symbol})["price"])
-        import yfinance as yf
         try:
+            return yahoo_quote(symbol)
+        except Exception:
+            pass
+        try:
+            import yfinance as yf
             p = yf.Ticker(symbol).fast_info["last_price"]
             if p:
                 return float(p)
         except Exception:
             pass
-        # fast_info bazen bozuluyor: son günlük kapanışa düş
+        # son çare: son günlük kapanış
         c = self._yahoo_candles(symbol, "1d", period="5d")
         if not c["c"]:
             raise LookupError(f"{symbol} fiyatı alınamadı (Yahoo)")
