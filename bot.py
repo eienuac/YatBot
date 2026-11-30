@@ -26,7 +26,20 @@ logging.getLogger("yfinance").setLevel(logging.CRITICAL)
 log = logging.getLogger("fiyatbot")
 
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
-OWNER = int(os.environ["TELEGRAM_OWNER_ID"]) if os.environ.get("TELEGRAM_OWNER_ID", "").strip() else None
+def _owner_id():
+    raw = os.environ.get("TELEGRAM_OWNER_ID", "").strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        print(f"\n⚠️  .env içindeki TELEGRAM_OWNER_ID='{raw}' geçersiz: kullanıcı adı değil, SAYI olmalı "
+              "(örnek: 123456789).\n    Bot şimdilik kurulum modunda açılıyor: Telegram'da bota /start yaz, "
+              "sana ID'ni söyleyecek.\n    O sayıyı .env'e yaz ve botu yeniden başlat.\n")
+        return None
+
+
+OWNER = _owner_id()
 CHECK_SECONDS = int(os.environ.get("CHECK_SECONDS", "60"))
 TZ = ZoneInfo("Europe/Istanbul")
 
