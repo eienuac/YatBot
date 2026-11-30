@@ -125,3 +125,16 @@ def test_catch_up_after_downtime_sells_at_stop(setup):
     assert not s["positions"] and t["reason"] == "stop (gün içi)"
     assert -0.055 < t["ret"] < -0.05                                    # 95'ten satıldı, 80'den değil
     assert s["last_tick"] == now_after(d) and any("SİM SAT" in m for m in msgs)
+
+
+def test_fx_falls_back_to_binance_and_no_crypto_buy_without_fx(setup):
+    store, d = setup
+    del d.px["USDTRY=X"]                                               # Yahoo kuru yok
+    d.px["USDTTRY"] = 41.0
+    paper.start(store, d, 100000, "uzun", "hepsi", now=0)
+    assert paper.load(store)["fx"] == 41.0                             # Binance USDT/TRY'den alındı
+    del d.px["USDTTRY"]
+    s = paper.load(store); s.pop("fx"); s["fx_ts"] = 0; paper.save(store, s)
+    d.px["ETHUSDT"] = 2000.0
+    paper.tick(store, d, now=now_after(d), scan_fn=cand("ETHUSDT", 1900.0, "crypto"))
+    assert "ETHUSDT" not in paper.load(store)["positions"]             # kur yokken kripto alınmaz

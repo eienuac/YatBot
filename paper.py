@@ -58,11 +58,13 @@ def _update_fx(s, data, now):
         return
     if now - s.get("fx_ts", 0) < HEAVY_EVERY and s.get("fx"):
         return
-    try:
-        s["fx"] = float(data.price("bist", "USDTRY=X"))
-        s["fx_ts"] = now
-    except Exception as e:
-        log.warning("Dolar kuru alınamadı: %s", e)
+    for market, sym in (("bist", "USDTRY=X"), ("crypto", "USDTTRY")):   # Yahoo olmazsa Binance USDT/TRY
+        try:
+            s["fx"] = float(data.price(market, sym))
+            s["fx_ts"] = now
+            return
+        except Exception as e:
+            log.warning("Dolar kuru alınamadı (%s): %s", sym, e)
 
 
 def equity(s):
@@ -110,6 +112,9 @@ def _sell(s, sym, price, reason, now, msgs):
 def _buy(s, cand, price, now, msgs):
     market, sym, kind, stop = cand["market"], cand["symbol"], cand["kind"], cand["stop"]
     if price <= stop:
+        return
+    if market == "crypto" and currency(s) == "₺" and not s.get("fx"):
+        log.warning("Sim: dolar kuru yok, %s alınmadı (TL hesapta yanlış miktar olmasın)", sym)
         return
     f = _factor(s, market)
     eq = equity(s)

@@ -74,7 +74,17 @@ class MarketData:
         if market == "crypto":
             return float(self._binance("/api/v3/ticker/price", {"symbol": symbol})["price"])
         import yfinance as yf
-        return float(yf.Ticker(symbol).fast_info["last_price"])
+        try:
+            p = yf.Ticker(symbol).fast_info["last_price"]
+            if p:
+                return float(p)
+        except Exception:
+            pass
+        # fast_info bazen bozuluyor: son günlük kapanışa düş
+        c = self._yahoo_candles(symbol, "1d", period="5d")
+        if not c["c"]:
+            raise LookupError(f"{symbol} fiyatı alınamadı (Yahoo)")
+        return float(c["c"][-1])
 
     def candles(self, market, symbol, interval, limit) -> dict:
         """{'t','o','h','l','c','v'} listeleri, eskiden yeniye.
