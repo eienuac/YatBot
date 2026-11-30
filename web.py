@@ -26,6 +26,7 @@ import analysis
 import backtest
 import commands as c
 import engine
+import news
 import positions
 import scanner
 import strategy
@@ -204,7 +205,29 @@ def api_analyze(q: str):
         "bb_up": _series(t, bu), "bb_lo": _series(t, bl),
         "rsi": _series(t, rsi_series(cl)), "macd": _series(t, macd_series(cl)[2]),
         "trail_atr": strategy.TRAIL_ATR,
+        "news": _news_json(news.cached(store, symbol)),
+        "news_enabled": news.enabled(),
     }
+
+
+def _news_json(n):
+    if not n:
+        return None
+    return {"time": n["time"], "decision": n["decision"], "label": news.LABEL[n["decision"]],
+            "blocks": news.blocks(n["decision"]), "analysis": n["analysis"],
+            "items": n["items"][:15]}
+
+
+@app.get("/api/news")
+def api_news(q: str, refresh: bool = False):
+    if not news.enabled():
+        raise HTTPException(400, "Haber analizi kapalı: .env dosyasına ANTHROPIC_API_KEY ekleyip yeniden başlat.")
+    market, symbol = _resolve(q)
+    try:
+        n = news.get(store, market, symbol, refresh=refresh)
+    except Exception as e:
+        raise HTTPException(502, f"Haber analizi yapılamadı: {e}")
+    return _news_json(n)
 
 
 # ---------------------------------------------------------------- pozisyonlar

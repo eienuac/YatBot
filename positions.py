@@ -1,8 +1,11 @@
 """Pozisyon takibi: iz süren stopu her gün günceller, stop gelince haber verir."""
+import json
+import os
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import news
 import strategy
 from data import display, fmt, unit
 from indicators import atr_series
@@ -68,6 +71,31 @@ def sync(p: Position, c, now) -> list[str]:
     return msgs
 
 
+NEWS_EVERY_H = 6  # açık pozisyonların haberleri kaç saatte bir kontrol edilir
+
+
+def news_check(store: Store, p: Position, now) -> list[str]:
+    """Açık pozisyonun haber riskini kontrol eder; risk yükselince bir kez bildirir."""
+    hours = float(os.environ.get("HABER_POZISYON_SAAT", NEWS_EVERY_H) or 0)
+    if not hours or not news.enabled():
+        return []
+    key = f"haber_poz:{p.id}"
+    last = json.loads(store.get(key, '{"ts": 0, "dec": "notr"}'))
+    if now - last["ts"] < hours * 3600:
+        return []
+    try:
+        n = news.get(store, p.market, p.symbol, context=f"açık pozisyon, giriş {fmt(p.entry)}, stop {fmt(p.stop)}")
+    except Exception:
+        return []
+    store.set(key, json.dumps({"ts": now, "dec": n["decision"]}))
+    order = {"olumlu": 0, "notr": 0, "dikkat": 1, "engelle": 2}
+    if order[n["decision"]] > order.get(last["dec"], 0):
+        a = n["analysis"]
+        return [f"📰 {display(p.symbol)} (pozisyon #{p.id}) için {news.short(n)}\n{a['ozet']}\n"
+                f"🔮 {a['olasi_senaryo']}\nStop {fmt(p.stop)} · detay: /haber {display(p.symbol)}"]
+    return []
+
+
 def run_positions(store: Store, data, now=None) -> list[str]:
     now = time.time() if now is None else now
     out = []
@@ -92,6 +120,8 @@ def run_positions(store: Store, data, now=None) -> list[str]:
         except Exception:
             continue  # veri alınamadı, sonraki turda tekrar dener
         store.save_position(p)
+        if not p.alerted:
+            out += news_check(store, p, now)
     return out
 
 

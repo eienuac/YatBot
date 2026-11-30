@@ -214,3 +214,15 @@ def test_alim_tara_backtest_commands(store):
     assert "koşul backtest" in cmd_backtest(store, d, ["BTC", "rsi<40"])
     with pytest.raises(UserError):
         cmd_backtest(store, d, ["BTC", "rsi<30@4h"])
+
+
+def test_adjust_splits():
+    from data import adjust_splits
+    c = {"t": [1, 2, 3, 4], "o": [100.0, 102, 10.4, 10.6], "h": [101.0, 103, 10.5, 10.8],
+         "l": [99.0, 101, 10.2, 10.4], "c": [100.0, 102, 10.4, 10.7], "v": [10.0, 10, 100, 100]}
+    a = adjust_splits(c)                       # 102 -> 10.4: 1'e ~10 bölünme
+    assert abs(a["c"][1] - 10.4) < 0.01 and abs(a["c"][0] - 100 * 10.4 / 102) < 0.01
+    assert a["c"][2:] == [10.4, 10.7] and abs(a["v"][0] - 10 * 102 / 10.4) < 0.01
+    assert c["c"][0] == 100.0                  # orijinal veri değişmez
+    normal = {"t": [1, 2], "o": [10.0, 10.5], "h": [10.0, 11.0], "l": [10.0, 10.0], "c": [10.0, 10.9], "v": [1.0, 1.0]}
+    assert adjust_splits(normal)["c"] == [10.0, 10.9]

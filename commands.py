@@ -3,6 +3,7 @@ import re
 
 import analysis
 import backtest
+import news
 import positions
 import strategy
 from data import INTERVALS, CycleCache, display, fmt, unit
@@ -28,6 +29,7 @@ HELP = """📋 KOMUTLAR
 /check THYAO — tüm göstergeler, destek/direnç, grafik türü
 /backtest THYAO — iki stratejinin son ~4 yıllık sonucu
 /backtest THYAO rsi<30 fiyat>ma200 — kendi koşullarını test et
+/haber THYAO — son 7 günün haberlerini yapay zekâya yorumlat
 
 📂 Pozisyon takibi (iz süren stop)
 /pozisyon THYAO 330 — aldığını ekle, stop otomatik
@@ -272,12 +274,28 @@ def bench_for(data, market, symbol, n=analysis.LOOKBACK):
         return None
 
 
-def alim_report(data, text):
+def news_section(store, market, symbol, context):
+    """API anahtarı varsa haber analizini rapora ekler (3 saat önbellekli)."""
+    if store is None or not news.enabled():
+        return "", None
+    try:
+        n = news.get(store, market, symbol, context=context)
+    except Exception as e:
+        return f"\n\n📰 Haber analizi yapılamadı: {e}", None
+    a = n["analysis"]
+    txt = f"\n\n{news.short(n)} ({a['ilgili_haber_sayisi']} ilgili haber, {n['time']})\n{a['ozet']}"
+    if news.blocks(n["decision"]):
+        txt += "\n🚫 HABER_FILTRESI=engelle: bu hissede yeni alım sinyali bekletiliyor."
+    return txt + f"\nDetay: /haber {display(symbol)}", n
+
+
+def alim_report(data, text, store=None):
     market, symbol = _resolve(data, text)
     d1 = data.candles(market, symbol, "1d", analysis.LOOKBACK)
     st = strategy.evaluate(d1, bench_for(data, market, symbol), market_filter=(market == "bist"))
     name, u = display(symbol), unit(market, symbol)
     body = strategy.format_setup(name, u, st, data.price(market, symbol))
+    body += news_section(store, market, symbol, f"/alim kararı: {strategy.LABELS[st.verdict]}")[0]
     if market == "bist":
         body += "\nℹ️ BIST verisi ~15 dk gecikmeli."
     marks = {"Stop": st.stop} if st.verdict in ("uygun", "teyit", "piyasa") else None
@@ -285,12 +303,13 @@ def alim_report(data, text):
     return body, png, name
 
 
-def kirilim_report(data, text):
+def kirilim_report(data, text, store=None):
     market, symbol = _resolve(data, text)
     d1 = data.candles(market, symbol, "1d", analysis.LOOKBACK)
     b = strategy.evaluate_breakout(d1)
     name, u = display(symbol), unit(market, symbol)
     body = strategy.format_breakout(name, u, b, data.price(market, symbol))
+    body += news_section(store, market, symbol, "kırılım sinyali " + ("VAR" if b.ok else "yok"))[0]
     if market == "bist":
         body += "\nℹ️ BIST verisi ~15 dk gecikmeli."
     marks = {"Stop": b.stop} if b.ok else None
@@ -390,3 +409,22 @@ def cmd_kapat(store, data, args):
         exit_price = parse_number(args[1])
         msg += f"\nSonuç: {fmt(p.entry)} → {fmt(exit_price)} · %{(exit_price / p.entry - 1) * 100:+.1f}"
     return msg
+
+
+# ---------------- /haber ----------------
+def cmd_haber(store, data, args):
+    _need(args, 1, "/haber THYAO")
+    if not news.enabled():
+        raise UserError("Haber analizi kapalı. .env dosyasına ANTHROPIC_API_KEY=... yaz ve botu yeniden başlat "
+                        "(anahtar: console.anthropic.com → API Keys). HABER_FILTRESI=kapali ise de kapalıdır.")
+    market, symbol = _resolve(data, args[0])
+    refresh = len(args) > 1 and args[1].lower() in ("yenile", "guncelle", "güncelle")
+    d1 = data.candles(market, symbol, "1d", analysis.LOOKBACK)
+    st = strategy.evaluate(d1, bench_for(data, market, symbol), market_filter=(market == "bist"))
+    bo = strategy.evaluate_breakout(d1)
+    ctx = f"/alim: {strategy.LABELS[st.verdict]} · kırılım: {'var' if bo.ok else 'yok'}"
+    try:
+        n = news.get(store, market, symbol, context=ctx, refresh=refresh)
+    except Exception as e:
+        raise UserError(f"Haber analizi yapılamadı: {e}")
+    return news.format_news(display(symbol), n) + f"\n\nYeniden analiz için: /haber {display(symbol)} yenile"

@@ -50,9 +50,10 @@ class MarketData:
         if df.empty:
             return empty_candles()
         df = df.dropna(subset=["Close"])
-        return {"t": [ts.timestamp() for ts in df.index], "o": df["Open"].tolist(),
-                "h": df["High"].tolist(), "l": df["Low"].tolist(),
-                "c": df["Close"].tolist(), "v": df["Volume"].tolist()}
+        c = {"t": [ts.timestamp() for ts in df.index], "o": df["Open"].tolist(),
+             "h": df["High"].tolist(), "l": df["Low"].tolist(),
+             "c": df["Close"].tolist(), "v": df["Volume"].tolist()}
+        return adjust_splits(c) if symbol.endswith(".IS") and not symbol.startswith("XU") else c
 
     # ---------- ortak arayüz ----------
     def resolve(self, text: str) -> tuple[str, str]:
@@ -96,6 +97,30 @@ class MarketData:
             return float(d["priceChangePercent"])
         c = self._yahoo_candles(symbol, "1d")["c"]
         return (c[-1] / c[-2] - 1) * 100 if len(c) >= 2 else None
+
+
+SPLIT_THRESHOLD = 0.25  # BIST'te günlük fiyat limiti var; tek günde bundan büyük değişim = bölünme/bedelsiz
+
+
+def adjust_splits(c: dict, threshold=SPLIT_THRESHOLD) -> dict:
+    """Yahoo'nun düzeltmediği bedelsiz sermaye artırımı / bölünmeleri düzeltir.
+    Tek günde |değişim| > threshold ise o günden önceki tüm fiyatlar aynı oranla ölçeklenir
+    (hacim ters oranla). Böylece grafikte sahte çöküş/sıçrama ve bozuk göstergeler oluşmaz."""
+    cl = c["c"]
+    if len(cl) < 2:
+        return c
+    c = {k: list(v) for k, v in c.items()}
+    for i in range(len(cl) - 1, 0, -1):
+        prev, cur = c["c"][i - 1], c["c"][i]
+        if not prev or not cur:
+            continue
+        r = cur / prev
+        if abs(r - 1) > threshold:
+            for j in range(i):
+                for k in ("o", "h", "l", "c"):
+                    c[k][j] *= r
+                c["v"][j] /= r
+    return c
 
 
 def empty_candles():

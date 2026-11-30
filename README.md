@@ -79,6 +79,7 @@ Telegram'da `/` yazınca komut menüsü açılır.
 | `/check THYAO` (`/analiz`) | Tüm göstergeler, destek/direnç, grafik türü (en fazla 3 sembol) |
 | `/backtest THYAO` | İki stratejinin son ~4 yıllık sonucu (BIST'te piyasa filtreli) |
 | `/backtest THYAO rsi<30 fiyat>ma200` | Kendi koşulların geçmişte oluştuğunda sonrasında ne oldu |
+| `/haber THYAO` · `/haber THYAO yenile` | Son 7 günün haberlerini yapay zekâya yorumlat (API anahtarı gerekir) |
 
 ### 📂 Pozisyon takibi
 | Komut | Açıklama |
@@ -125,6 +126,19 @@ Grafik yükselen trendde · kapanış son 55 günün en yüksek fiyatının üst
 ortalamanın ≥1.5 katı. Başlangıç stopu = kapanış − 2 ATR. Sadece yükselen trendde kullanılır;
 testte yatay/karışık grafiklerde zarar ettirdi.
 
+### 📰 Haber analizi (yapay zekâ, isteğe bağlı)
+Google Haberler'den son 7 günün başlıkları çekilir (KAP açıklamaları da haber sitelerinden gelir),
+Claude ilgisiz haberleri ayıklar (ör. aynı adlı spor takımları), önemli olayları sınıflandırır
+(bilanço, bedelli/bedelsiz sermaye artırımı, temettü, sözleşme, ortak satışı, SPK/dava, yönetim, kredi notu)
+ve bir **haber riski** verir. **Karar kuralı kodda:** risk yüksekse veya ciddi olumsuz olay (bedelli sermaye
+artırımı, SPK soruşturması) varsa "🚫 yüksek", orta riskte "⚠️ dikkat".
+
+- `HABER_FILTRESI=uyari` (varsayılan): sadece uyarır · `engelle`: yüksek riskte yeni alım sinyalini bekletir · `kapali`
+- Nerede çalışır: `/haber`, `/alim` ve `/kirilim` raporunun sonu, `/firsat`'ta sadece sinyal verenler (en fazla 10),
+  açık pozisyonlar (6 saatte bir; risk yükselirse Telegram bildirimi), web'de analiz sayfası.
+- Aynı hissenin analizi 3 saat önbellekte tutulur. Varsayılan model `claude-opus-5-5`; `.env` ile değiştirilebilir.
+- **Haberlerin geçmiş etkisi backtest edilemez** (geçmiş haber arşivi yok); bu yüzden varsayılan davranış uyarıdır.
+
 ### Çıkış: iz süren stop
 Stop = girişten beri en yüksek kapanış − 2.5 ATR, **sadece yukarı gider**. Sabit satış hedefi yok;
 büyük trendler sonuna kadar takip edilir. İsteğe bağlı kısmi kâr: fiyat giriş + 1.5 × risk'e
@@ -140,6 +154,18 @@ gelince yarısını sat. `/pozisyon` bunların hepsini senin için hesaplar.
 
 Destek/direnç: son ~1 yılın salınım tepe/dipleri bulunur, birbirine yakın olanlar birleştirilir;
 "temas" sayısı o seviyeden kaç kez dönüldüğünü gösterir.
+
+## Hisse bazında analiz (77 hisse, 2016-2026)
+
+- Bot 77 hissenin 75'inde ortalamada kârlı işlem yaptı ama **hangi hissede iyi çalıştığı kalıcı değil**:
+  2016-21'in en iyi hisseleri 2021-26'da diğerlerinden iyi değildi (sıralama korelasyonu ≈ 0).
+- **Hisse karakteri ise ileriye dönük işe yarıyor:** ortalama ADX'i yüksek (trend yapan), sık büyük yükseliş
+  yaşayan, oynak, getirisi sağa çarpık, işlem hacmi görece düşük hisselerde bot 2021-26'da işlem başına
+  %+10.3, tersi hisselerde %+5.2 kazandırdı (sadece 2016-21 verisiyle seçilerek; fark istatistiksel olarak anlamlı).
+- Bot zayıf: büyük, likit, endeks ağırlıklı ve defansif hisseler (BIMAS, SOKM, KCHOL, GARAN, AKBNK, ARCLK…).
+- Kırılım 77 hissenin 41'inde geri çekilmeden iyi (kazanma %49'a karşı %29).
+- Veri düzeltmesi: Yahoo'nun BIST'te bazen düzeltmediği bedelsiz/bölünmeler (CCOLA, HEKTS, KONTR) otomatik
+  düzeltilir (tek günde |değişim| > %25 → önceki fiyatlar ölçeklenir).
 
 ## Araştırma özeti (77 BIST hissesi, 28.11.2022 – 27.11.2026, komisyon dahil)
 
@@ -179,7 +205,8 @@ ortamında risksiz getiri de iyi bir kıyas noktasıdır.
 | `commands.py` | Komutların mantığı |
 | `strategy.py` | Geri çekilme ve kırılım kuralları, piyasa filtresi, grafik türü, destek/direnç |
 | `scanner.py` | `/firsat` taraması (taranan BIST listesi `BIST_UNIVERSE`) |
-| `positions.py` | Pozisyon takibi, iz süren stop, kısmi kâr |
+| `positions.py` | Pozisyon takibi, iz süren stop, kısmi kâr, pozisyon haber kontrolü |
+| `news.py` | Haber çekme (Google Haberler) ve yapay zekâ analizi (Claude) |
 | `backtest.py` | Geçmiş veride test |
 | `analysis.py` | `/check` raporu, grafik çizimi, `/kosul` koşulları |
 | `engine.py` | Alarm değerlendirme |

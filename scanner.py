@@ -5,8 +5,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
+import news
 import strategy
-from data import display, fmt, unit
+from data import adjust_splits, display, fmt, unit
 
 log = logging.getLogger(__name__)
 
@@ -58,9 +59,10 @@ def bist_batch(symbols):
         if sub.empty:
             continue
         sub = sub.tail(LOOKBACK)
-        out[t] = {"t": [ts.timestamp() for ts in sub.index], "o": sub["Open"].tolist(),
-                  "h": sub["High"].tolist(), "l": sub["Low"].tolist(),
-                  "c": sub["Close"].tolist(), "v": sub["Volume"].tolist()}
+        c = {"t": [ts.timestamp() for ts in sub.index], "o": sub["Open"].tolist(),
+             "h": sub["High"].tolist(), "l": sub["Low"].tolist(),
+             "c": sub["Close"].tolist(), "v": sub["Volume"].tolist()}
+        out[t] = c if t.startswith("XU") else adjust_splits(c)
     return out
 
 
@@ -112,6 +114,16 @@ def _rs(st):
     return ["💪 endeksten güçlü" if rs.ok else "🐢 endeksten zayıf"]
 
 
+def _news_tag(newsmap, sym):
+    n = newsmap.get(sym)
+    if not n:
+        return ""
+    tag = " · " + news.short(n)
+    if news.blocks(n["decision"]):
+        tag += " (bekletiliyor)"
+    return tag
+
+
 def _line(market, sym, st, new):
     u = unit(market, sym)
     parts = [f"{display(sym)} {fmt(st.price)}{u}"]
@@ -136,7 +148,7 @@ def _bo_line(market, sym, b, new):
     return "• " + " · ".join(parts) + (" 🆕" if new else "")
 
 
-def format_scan(results, failed, scope, previous=(), market_state=None):
+def format_scan(results, failed, scope, previous=(), market_state=None, newsmap=None):
     """Telegram mesajı. previous: önceki taramada sinyal veren anahtarlar (🆕 işareti için)."""
     by = {k: [] for k in ORDER}
     for m, s, st, bo in results:
@@ -160,9 +172,10 @@ def format_scan(results, failed, scope, previous=(), market_state=None):
             out.append("   BIST geri çekilme sinyalleri bekletiliyor.")
 
     out += ["", f"📉 GERİ ÇEKİLME · alıma uygun ({len(by['uygun'])})"]
-    out += [_line(m, s, st, "G:" + s not in previous) for m, s, st in by["uygun"]] or ["Şu an yok."]
+    newsmap = newsmap or {}
+    out += [_line(m, s, st, "G:" + s not in previous) + _news_tag(newsmap, s) for m, s, st in by["uygun"]] or ["Şu an yok."]
     out += ["", f"🚀 KIRILIM · yükselen trendde 55 günlük zirve + hacim ({len(bos)})"]
-    out += [_bo_line(m, s, b, "K:" + s not in previous) for m, s, b in bos] or ["Şu an yok."]
+    out += [_bo_line(m, s, b, "K:" + s not in previous) + _news_tag(newsmap, s) for m, s, b in bos] or ["Şu an yok."]
     if by["piyasa"]:
         out += ["", f"🟡 Kurallar tamam ama piyasa filtresi 'bekle' diyor ({len(by['piyasa'])})"]
         out += [_line(m, s, st, False) for m, s, st in by["piyasa"]]
@@ -182,13 +195,37 @@ def format_scan(results, failed, scope, previous=(), market_state=None):
     return text if len(text) < 4000 else text[:3950] + "\n… (mesaj kısaltıldı)"
 
 
+MAX_NEWS = 10  # tarama başına en fazla kaç sinyalin haberi analiz edilir (maliyet sınırı)
+
+
+def news_for_signals(store, results):
+    """Sadece sinyal veren sembollerin haberlerini analiz eder (API anahtarı varsa)."""
+    if not news.enabled():
+        return {}
+    sig = [(m, s) for m, s, st, bo in results if st.verdict == "uygun" or bo.ok][:MAX_NEWS]
+    out = {}
+
+    def one(ms):
+        try:
+            return ms[1], news.get(store, ms[0], ms[1], context="tarama sinyali")
+        except Exception as e:
+            log.warning("%s haberleri analiz edilemedi: %s", ms[1], e)
+            return ms[1], None
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        for s, n in ex.map(one, sig):
+            if n:
+                out[s] = n
+    return out
+
+
 def run_scan(store, data, scope="hepsi"):
     """Taramayı yapar, sonucu biçimlendirir, 'uygun' listesini sonraki karşılaştırma için kaydeder."""
     t0 = time.time()
     results, failed, market_state = scan(data, scope, extra=store.watchlist())
     key = f"last_scan_{scope}"
     previous = set(json.loads(store.get(key, "[]")))
-    text = format_scan(results, failed, scope, previous, market_state)
+    newsmap = news_for_signals(store, results)
+    text = format_scan(results, failed, scope, previous, market_state, newsmap)
     now = [f"G:{s}" for _, s, st, bo in results if st.verdict == "uygun"]
     now += [f"K:{s}" for _, s, st, bo in results if bo.ok]
     store.set(key, json.dumps(sorted(now)))

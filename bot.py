@@ -212,6 +212,7 @@ MENU = [
     ("kirilim", "Kırılım analizi + grafik · /kirilim THYAO"),
     ("check", "Tüm göstergeler + grafik · /check BTC"),
     ("backtest", "Stratejinin geçmiş performansı · /backtest THYAO"),
+    ("haber", "Haberleri yapay zekâya yorumlat · /haber THYAO"),
     ("pozisyon", "Pozisyon ekle, stopu bot takip etsin · /pozisyon THYAO 330"),
     ("pozisyonlar", "Açık pozisyonların durumu"),
     ("kapat", "Pozisyonu takipten çıkar · /kapat 1"),
@@ -243,11 +244,13 @@ def main():
     app.add_handler(CommandHandler("ozet", ozet))
     app.add_handler(CommandHandler(["check", "analiz"], photo_handler(c.check_report, "/check THYAO", "son 180 gün")))
     app.add_handler(CommandHandler("firsat", firsat))
-    app.add_handler(CommandHandler("alim", photo_handler(c.alim_report, "/alim THYAO", "destek/direnç ve kurulum")))
-    app.add_handler(CommandHandler("kirilim", photo_handler(c.kirilim_report, "/kirilim THYAO", "kırılım analizi")))
+    app.add_handler(CommandHandler("alim", photo_handler(lambda d, s: c.alim_report(d, s, store), "/alim THYAO",
+                                                         "destek/direnç ve kurulum")))
+    app.add_handler(CommandHandler("kirilim", photo_handler(lambda d, s: c.kirilim_report(d, s, store), "/kirilim THYAO",
+                                                            "kırılım analizi")))
     for name, fn in {"alarm": c.cmd_alarm, "degisim": c.cmd_degisim, "rsi": c.cmd_rsi,
                      "kesisim": c.cmd_kesisim, "liste": c.cmd_liste, "sil": c.cmd_sil,
-                     "fiyat": c.cmd_fiyat, "kosul": c.cmd_kosul, "pozisyon": c.cmd_pozisyon, "pozisyonlar": c.cmd_pozisyonlar,
+                     "fiyat": c.cmd_fiyat, "kosul": c.cmd_kosul, "haber": c.cmd_haber, "pozisyon": c.cmd_pozisyon, "pozisyonlar": c.cmd_pozisyonlar,
                      "kapat": c.cmd_kapat, "tara": c.cmd_tara, "backtest": c.cmd_backtest, "gostergeler": c.cmd_gostergeler, "takip": c.cmd_takip, "cikar": c.cmd_cikar}.items():
         app.add_handler(CommandHandler(name, handler(fn)))
 
