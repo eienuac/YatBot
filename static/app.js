@@ -322,6 +322,11 @@ function renderMomentum(d) {
 }
 
 /* ---------------- simülasyon ---------------- */
+// Sekme açıkken dakikada bir kendini yeniler (bot arka planda alıp satıyor).
+setInterval(() => {
+  if (!document.hidden && !$("#tab-sim").classList.contains("hidden")) loadSim();
+}, 60000);
+
 async function loadSim() {
   const out = $("#sim-out");
   let s;
