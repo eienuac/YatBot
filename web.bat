@@ -1,6 +1,7 @@
 @echo off
 rem Sadece web sitesini baslatir (Telegram botu olmadan). Bildirimler icin baslat.bat kullan.
 cd /d %~dp0
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0guncelle.ps1"
 if not exist .venv (
     py -m venv .venv
 )

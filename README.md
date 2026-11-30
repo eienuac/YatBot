@@ -35,8 +35,10 @@ fırsat tarayan, alarm kuran ve aldığın pozisyonların stopunu her gün otoma
 Bot sadece `TELEGRAM_OWNER_ID`'deki hesaba cevap verir. Siyah pencere açık kaldığı sürece çalışır;
 bilgisayar uyursa bot da durur (Ayarlar → Sistem → Güç → Uyku: Hiçbir zaman).
 
-**Güncelleme:** yeni dosyaları klasörün üstüne kopyala; `.env` ve `fiyatbot.db`'ye dokunma
-(ayarların, alarmların ve pozisyonların onlarda). `baslat.bat` eksik kütüphaneleri kendisi kurar.
+**Otomatik güncelleme:** `baslat.bat` her açılışta GitHub'daki son sürümü kontrol eder; yeni sürüm
+varsa indirip klasörü günceller (`guncelle.ps1`), sonra eksik kütüphaneleri kurup botu başlatır.
+`.env`, `fiyatbot.db`, `.venv`, `baslat.bat` ve `web.bat`'a dokunmaz. İnternet yoksa mevcut sürümle devam eder.
+Kapatmak için `.env`'e `OTOMATIK_GUNCELLE=0` yaz.
 
 ## Web sitesi
 
@@ -204,6 +206,7 @@ ortamında risksiz getiri de iyi bir kıyas noktasıdır.
 ## Dosyalar
 | Dosya | İçerik |
 |---|---|
+| `baslat.bat` → `guncelle.ps1` → `calistir.bat` | Güncelle, kur, botu ve siteyi başlat |
 | `bot.py` | Telegram bağlantısı, komut menüsü, zamanlanmış işler |
 | `web.py`, `static/` | Web sitesi (FastAPI arka uç + tek sayfalık arayüz, Lightweight Charts) |
 | `commands.py` | Komutların mantığı |
