@@ -130,7 +130,13 @@ def _regime(reg):
 # ---------------------------------------------------------------- sayfa
 @app.get("/", response_class=HTMLResponse)
 def index():
-    return FileResponse(HERE / "static" / "index.html")
+    """Sayfa her açılışta güncel sürümü alır: css/js adresine dosya değişim zamanı eklenir,
+    böylece güncellemeden sonra tarayıcı eski dosyayı önbellekten kullanmaz."""
+    html = (HERE / "static" / "index.html").read_text(encoding="utf-8")
+    for f in ("app.js", "style.css"):
+        v = int((HERE / "static" / f).stat().st_mtime)
+        html = html.replace(f'/static/{f}"', f'/static/{f}?v={v}"')
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
