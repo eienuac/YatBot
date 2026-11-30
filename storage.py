@@ -13,6 +13,12 @@ CREATE TABLE IF NOT EXISTS alerts(
 CREATE TABLE IF NOT EXISTS watchlist(
   market TEXT NOT NULL, symbol TEXT NOT NULL, PRIMARY KEY(market, symbol));
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS positions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  market TEXT NOT NULL, symbol TEXT NOT NULL, entry REAL NOT NULL,
+  initial_stop REAL NOT NULL, stop REAL NOT NULL, high_close REAL NOT NULL,
+  last_day TEXT NOT NULL, opened REAL NOT NULL,
+  alerted INTEGER NOT NULL DEFAULT 0, last_sync REAL NOT NULL DEFAULT 0);
 """
 
 
@@ -26,6 +32,20 @@ class Alert:
     armed: bool = True
     last_fired: float | None = None
     state: str | None = None
+
+
+@dataclass
+class Position:
+    id: int | None
+    market: str
+    symbol: str
+    entry: float
+    initial_stop: float
+    stop: float
+    high_close: float     # girişten beri en yüksek kapanış
+    last_day: str         # stop hesabına katılan son kapanmış günlük mum (YYYY-MM-DD)
+    alerted: bool = False  # stop bildirimi gönderildi mi
+    last_sync: float = 0.0
 
 
 class Store:
@@ -65,6 +85,33 @@ class Store:
     def delete_all_alerts(self) -> int:
         with self._c() as c:
             return c.execute("DELETE FROM alerts").rowcount
+
+    # --- pozisyonlar ---
+    def add_position(self, p: "Position") -> int:
+        with self._c() as c:
+            return c.execute(
+                "INSERT INTO positions(market,symbol,entry,initial_stop,stop,high_close,last_day,opened)"
+                " VALUES(?,?,?,?,?,?,?,?)",
+                (p.market, p.symbol, p.entry, p.initial_stop, p.stop, p.high_close, p.last_day,
+                 time.time())).lastrowid
+
+    def positions(self) -> list["Position"]:
+        with self._c() as c:
+            rows = c.execute("SELECT id,market,symbol,entry,initial_stop,stop,high_close,last_day,"
+                             "alerted,last_sync FROM positions ORDER BY id").fetchall()
+        return [Position(*r[:8], bool(r[8]), r[9]) for r in rows]
+
+    def save_position(self, p: "Position"):
+        with self._c() as c:
+            c.execute("UPDATE positions SET stop=?, high_close=?, last_day=?, alerted=?, last_sync=? WHERE id=?",
+                      (p.stop, p.high_close, p.last_day, int(p.alerted), p.last_sync, p.id))
+
+    def delete_position(self, pid: int) -> "Position | None":
+        p = next((x for x in self.positions() if x.id == pid), None)
+        if p:
+            with self._c() as c:
+                c.execute("DELETE FROM positions WHERE id=?", (pid,))
+        return p
 
     # --- takip listesi ---
     def watch(self, market, symbol):

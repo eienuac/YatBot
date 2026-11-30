@@ -3,6 +3,7 @@ import re
 
 import analysis
 import backtest
+import positions
 import strategy
 from data import INTERVALS, CycleCache, display, fmt, unit
 from engine import CHANGE_WINDOWS, describe
@@ -33,6 +34,11 @@ HELP = """📋 Komutlar
 /firsat — piyasayı tara, alıma uygun olanları listele (bist / kripto)
 /firsat otomatik 18:30 — her gün otomatik tara · /firsat kapat
 /tara — sadece takip listesini tara
+
+📂 Pozisyon takibi (iz süren stop)
+/pozisyon THYAO 330 — aldığın pozisyonu ekle (stop otomatik)
+/pozisyon THYAO 330 318 — stopu kendin belirle
+/pozisyonlar — durum · /kapat 1 [satış fiyatı] — takipten çıkar
 /backtest THYAO — /alim stratejisinin geçmiş performansı
 /backtest THYAO rsi<30 fiyat>ma200 — koşulların geçmiş performansı
 
@@ -252,15 +258,29 @@ def check_report(data, text):
 
 
 # ---------------- /alim, /tara ----------------
+BENCH = {"bist": "XU100.IS", "crypto": "BTCUSDT"}
+
+
+def bench_for(data, market, symbol, n=analysis.LOOKBACK):
+    """Göreceli güç için karşılaştırma endeksi: BIST -> BIST 100, kripto -> BTC."""
+    b = BENCH[market]
+    if b == symbol:
+        return None
+    try:
+        return data.candles(market, b, "1d", n)
+    except Exception:
+        return None
+
+
 def alim_report(data, text):
     market, symbol = _resolve(data, text)
     d1 = data.candles(market, symbol, "1d", analysis.LOOKBACK)
-    st = strategy.evaluate(d1)
+    st = strategy.evaluate(d1, bench_for(data, market, symbol))
     name, u = display(symbol), unit(market, symbol)
     body = strategy.format_setup(name, u, st, data.price(market, symbol))
     if market == "bist":
         body += "\nℹ️ BIST verisi ~15 dk gecikmeli."
-    marks = {"Stop": st.stop, "Hedef": st.target} if st.verdict in ("uygun", "teyit") else None
+    marks = {"Stop": st.stop} if st.verdict in ("uygun", "teyit") else None
     png = analysis.chart(d1, f"{name} · {strategy.LABELS[st.verdict].split(' ', 1)[1]}", marks=marks) if len(d1["c"]) >= 30 else None
     return body, png, name
 
@@ -271,9 +291,12 @@ def cmd_tara(store, data, args):
         raise UserError("Takip listen boş. /takip BTC THYAO ile ekle veya /tara BTC THYAO yaz.")
     order = ["uygun", "teyit", "izle", "yok", "veri"]
     rows = []
+    benches = {}
     for market, symbol in targets:
         try:
-            st = strategy.evaluate(data.candles(market, symbol, "1d", analysis.LOOKBACK))
+            if market not in benches:
+                benches[market] = bench_for(data, market, None)
+            st = strategy.evaluate(data.candles(market, symbol, "1d", analysis.LOOKBACK), benches[market])
         except Exception:
             rows.append((len(order), f"⚠️ {display(symbol)}: veri alınamadı"))
             continue
@@ -290,10 +313,10 @@ def cmd_tara(store, data, args):
 def cmd_backtest(store, data, args):
     _need(args, 1, "/backtest THYAO  veya  /backtest THYAO rsi<30 fiyat>ma200")
     market, symbol = _resolve(data, args[0])
-    c = data.candles(market, symbol, "1d", 1000)  # kripto ~2.7 yıl, BIST ~5 yıl
+    c = data.candles(market, symbol, "1d", 1300)  # BIST ~5 yıl (4 yıl test + ısınma), kripto en fazla 1000 gün
     name = display(symbol)
     if len(args) == 1:
-        return backtest.strategy_report(name, c)
+        return backtest.strategy_report(name, c, bench_for(data, market, symbol, 1300))
     try:
         conds = analysis.parse_conditions(args[1:])
     except analysis.ConditionError as e:
@@ -301,3 +324,44 @@ def cmd_backtest(store, data, args):
     if any(x["i"] != "1d" for x in conds):
         raise UserError("Backtest sadece günlük (1d) koşullarla çalışır, @4h gibi zaman yazma.")
     return backtest.conditions_report(name, c, conds)
+
+
+# ---------------- /pozisyon ----------------
+def cmd_pozisyon(store, data, args):
+    _need(args, 2, "/pozisyon THYAO 330  veya  /pozisyon THYAO 330 318 (stop)")
+    market, symbol = _resolve(data, args[0])
+    entry = parse_number(args[1])
+    stop = parse_number(args[2]) if len(args) > 2 else None
+    if entry <= 0 or (stop is not None and not 0 < stop < entry):
+        raise UserError("Stop, giriş fiyatından küçük ve pozitif olmalı.")
+    try:
+        p = positions.open_position(store, data, market, symbol, entry, stop)
+    except ValueError as e:
+        raise UserError(str(e))
+    u = unit(market, symbol)
+    return (f"✅ Pozisyon #{p.id}: {display(symbol)} giriş {fmt(entry)}{u}\n"
+            f"Başlangıç stopu: {fmt(p.stop)}{u} (%{(p.stop / entry - 1) * 100:+.1f})"
+            f"{'' if stop else ' · /alim kurallarına göre'}\n\n"
+            f"Her gün kapanıştan sonra stop, en yüksek kapanışın {strategy.TRAIL_ATR:g} ATR altına "
+            f"yükseltilecek (asla inmez). Fiyat stopa gelince haber vereceğim.\n"
+            f"Durum: /pozisyonlar · takipten çıkarmak: /kapat {p.id}")
+
+
+def cmd_pozisyonlar(store, data, args):
+    return positions.status_text(store, data)
+
+
+def cmd_kapat(store, data, args):
+    _need(args, 1, "/kapat 1  veya  /kapat 1 345 (satış fiyatı)")
+    try:
+        pid = int(args[0].lstrip("#"))
+    except ValueError:
+        raise UserError("Pozisyon numarası yaz, ör. /kapat 1")
+    p = store.delete_position(pid)
+    if not p:
+        raise UserError(f"#{pid} numaralı pozisyon yok. /pozisyonlar ile bak.")
+    msg = f"📁 Pozisyon #{pid} ({display(p.symbol)}) takipten çıkarıldı."
+    if len(args) > 1:
+        exit_price = parse_number(args[1])
+        msg += f"\nSonuç: {fmt(p.entry)} → {fmt(exit_price)} · %{(exit_price / p.entry - 1) * 100:+.1f}"
+    return msg

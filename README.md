@@ -34,6 +34,8 @@ Bot sadece `TELEGRAM_OWNER_ID`'deki hesaba cevap verir, başkalarını yok sayar
 | `/alim THYAO` | Alım kurulumu kontrol listesi + destek/direnç grafiği |
 | `/firsat` · `/firsat bist` · `/firsat kripto` | ~77 BIST hissesi + en hacimli 40 coin + takip listesini tarar, `/alim` şartlarına uyanları listeler |
 | `/firsat otomatik 18:30 [bist\|kripto\|hepsi]` · `/firsat kapat` | Her gün belirtilen saatte otomatik tarama (yeni fırsatlar 🆕) |
+| `/pozisyon THYAO 330 [stop]` | Aldığın pozisyonu takibe al: stop her gün otomatik yükselir, stopa gelince haber verir |
+| `/pozisyonlar` · `/kapat 1 [satış fiyatı]` | Açık pozisyonların durumu · takipten çıkar |
 | `/tara` veya `/tara BTC THYAO` | Takip listesinde (veya yazılanlarda) alıma uygun olanları bulur |
 | `/backtest THYAO` | `/alim` stratejisinin geçmiş performansı |
 | `/backtest THYAO rsi<30 fiyat>ma200` | Koşulların geçmişte oluştuğunda sonrasında ne olduğu |
@@ -84,20 +86,37 @@ Hiçbir göstergesi tek başına "al/sat" sinyali değildir.
 2. MA50 > MA200 (trend sağlam)
 3. Fiyat en yakın desteğe en fazla 1.5 ATR uzaklıkta
 4. RSI(14) ≤ 55 (aşırı ısınmamış)
-5. Risk/getiri ≥ 1:2 (hedef = ilk direnç, stop = destek − 0.5 ATR)
+5. Risk/getiri ≥ 1:2 (ilk direnç / başlangıç stopu = destek − 0.5 ATR)
 
 **Teyit (en az biri):** Stochastic dipten dönüş · MACD histogramı yükseliyor ·
 destekten tepki mumu · hacimli yeşil mum
 
+**Bilgi (karara etki etmez):** göreceli güç: son 3 ayda hisse BIST 100'den (coin BTC'den) iyi mi?
+
+**Çıkış:** iz süren stop. Stop = girişten beri en yüksek kapanış − 2.5 ATR, sadece yukarı gider.
+Sabit satış hedefi yoktur; büyük trendler sonuna kadar takip edilir. `/pozisyon` bunu her gün senin için hesaplar.
+
 Sonuç: ✅ uygun · 🟡 teyit bekliyor · 🟠 1 ana şart eksik · ❌ uygun değil.
 Eşikler `strategy.py` başında değiştirilebilir.
+
+### Neden iz süren stop? (77 BIST hissesi, 4 yıl, %0.2 komisyonla)
+
+| Çıkış | İşlem | Kazanma | Ort. işlem | 2022-24 | 2024-26 |
+|---|---|---|---|---|---|
+| Sabit hedef (ilk direnç) | 1116 | %31 | %+0.24 | %+0.29 | %+0.15 |
+| İz süren stop 2.5 ATR | 1099 | %24 | %+1.97 | %+2.69 | %+0.70 |
+
+Kazanma oranı düşer ama kazançlar büyür; kârın büyük kısmı az sayıdaki büyük trendden gelir.
+Denenip **eklenmeyen** filtreler: piyasa filtresi (XU100 > MA200), MA200 eğimi, hacimsiz geri çekilme,
+yükselen dipler, RSI 35-50, başabaş stopu (etkisiz veya dönemler arasında tutarsız).
 
 **Destek/direnç:** son ~1 yılın salınım tepe ve dipleri (iki yanında 5 mum) bulunur,
 birbirine yakın olanlar (0.6 ATR) tek seviyede birleştirilir. "Temas" sayısı o seviyeye
 kaç kez dönüldüğünü gösterir; çok temaslı seviyeler daha güçlü kabul edilir.
 
 **Backtest:** canlı `/alim` ile birebir aynı kod çalışır, ileriye bakmaz (testle doğrulanır).
-Giriş sinyal gününün kapanışında, çıkış stop / hedef / 40 gün. Komisyon dahil değildir.
+Giriş sinyal gününün kapanışında, çıkış iz süren stop veya 60 gün. %0.2 komisyon dahil.
+Rapor, eski sabit hedefli sonucu da karşılaştırma için gösterir.
 
 ## Tarama evreni
 
@@ -122,5 +141,6 @@ Kripto günlük mumu Türkiye saatiyle **03:00**'te kapanır.
 - `analysis.py` — `/check` raporu, grafik, `/kosul` koşulları
 - `strategy.py` — destek/direnç ve `/alim` kuralları
 - `backtest.py` — geçmiş veride test
+- `positions.py` — pozisyon takibi, iz süren stop
 - `data.py` — Binance / Yahoo veri kaynakları
 - `storage.py` — SQLite

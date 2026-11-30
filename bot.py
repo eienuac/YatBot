@@ -15,6 +15,7 @@ import commands as c
 from data import MarketData
 from engine import run_checks
 import scanner
+import positions
 from storage import Store
 
 load_dotenv()
@@ -70,6 +71,7 @@ async def yardim(update: Update, ctx):
 # ---------- arka plan işleri ----------
 async def check_job(ctx: ContextTypes.DEFAULT_TYPE):
     msgs = await asyncio.to_thread(run_checks, store, data, time.time())
+    msgs += await asyncio.to_thread(positions.run_positions, store, data, time.time())
     for m in msgs:
         await ctx.bot.send_message(OWNER, m)
 
@@ -215,7 +217,8 @@ def main():
     app.add_handler(CommandHandler("alim", photo_handler(c.alim_report, "/alim THYAO", "destek/direnç ve kurulum")))
     for name, fn in {"alarm": c.cmd_alarm, "degisim": c.cmd_degisim, "rsi": c.cmd_rsi,
                      "kesisim": c.cmd_kesisim, "liste": c.cmd_liste, "sil": c.cmd_sil,
-                     "fiyat": c.cmd_fiyat, "kosul": c.cmd_kosul, "tara": c.cmd_tara, "backtest": c.cmd_backtest, "gostergeler": c.cmd_gostergeler, "takip": c.cmd_takip, "cikar": c.cmd_cikar}.items():
+                     "fiyat": c.cmd_fiyat, "kosul": c.cmd_kosul, "pozisyon": c.cmd_pozisyon, "pozisyonlar": c.cmd_pozisyonlar,
+                     "kapat": c.cmd_kapat, "tara": c.cmd_tara, "backtest": c.cmd_backtest, "gostergeler": c.cmd_gostergeler, "takip": c.cmd_takip, "cikar": c.cmd_cikar}.items():
         app.add_handler(CommandHandler(name, handler(fn)))
 
     if OWNER is None:

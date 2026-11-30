@@ -79,18 +79,21 @@ def scan(data, scope="hepsi", extra=()):
     results, failed = [], 0
     if "bist" in markets:
         syms = sorted(set(s + ".IS" for s in BIST_UNIVERSE) | {s for m, s in extra if m == "bist"})
-        got = bist_batch(syms)
+        got = bist_batch(syms + ["XU100.IS"])
+        bench = got.pop("XU100.IS", None)  # göreceli güç için BIST 100
         failed += len(syms) - len(got)
         for s, c in got.items():
-            results.append(("bist", s, strategy.evaluate(c)))
+            results.append(("bist", s, strategy.evaluate(c, bench)))
     if "crypto" in markets:
         syms = sorted(set(crypto_universe(data)) | {s for m, s in extra if m == "crypto"})
         with ThreadPoolExecutor(max_workers=8) as ex:
-            for s, c in ex.map(lambda x: _crypto_one(data, x), syms):
-                if c is None or not c["c"]:
-                    failed += 1
-                else:
-                    results.append(("crypto", s, strategy.evaluate(c)))
+            got = dict(ex.map(lambda x: _crypto_one(data, x), syms))
+        btc = got.get("BTCUSDT") or _crypto_one(data, "BTCUSDT")[1]
+        for s, c in got.items():
+            if c is None or not c["c"]:
+                failed += 1
+            else:
+                results.append(("crypto", s, strategy.evaluate(c, btc if s != "BTCUSDT" else None)))
     return results, failed
 
 
@@ -103,11 +106,14 @@ def _line(market, sym, st, new):
     if st.stop:
         parts.append(f"stop %-{(st.price / st.stop - 1) * 100:.1f}")
     if st.target:
-        parts.append(f"hedef %+{(st.target / st.price - 1) * 100:.1f}")
+        parts.append(f"ilk direnç %+{(st.target / st.price - 1) * 100:.1f}")
     if st.rr:
         parts.append(f"R/R 1:{st.rr:.1f}")
     elif st.target is None and st.stop:
         parts.append("üstte direnç yok")
+    rs = next((x for x in st.checks if x.info), None)
+    if rs is not None:
+        parts.append("💪 endeksten güçlü" if rs.ok else "🐢 endeksten zayıf")
     return "• " + " · ".join(parts) + (" 🆕" if new else "")
 
 

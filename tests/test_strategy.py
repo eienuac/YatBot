@@ -62,7 +62,7 @@ def test_backtest_strategy_runs():
     c = make_candles(wavy_uptrend(600))
     trades = backtest.simulate(c)
     for t in trades:
-        assert t["j"] > t["i"] and t["reason"] in ("stop", "hedef", "süre", "açık")
+        assert t["j"] > t["i"] and t["reason"] in ("stop", "iz stop", "süre", "açık")
     for a, b in zip(trades, trades[1:]):
         assert b["i"] > a["j"]                      # üst üste binen işlem yok
     text = backtest.strategy_report("TEST", c)
@@ -71,13 +71,25 @@ def test_backtest_strategy_runs():
 
 
 def test_backtest_stop_logic():
-    """Girişten sonra fiyat çökerse işlem stop ile kapanmalı, kayıp ~-1R olmalı."""
+    """İlk stop ~-1R kaybettirir; sabit modda hedef kârlıdır."""
     c = make_candles(wavy_uptrend(600))
-    for t in backtest.simulate(c):
+    for t in backtest.simulate(c, "iz"):
         if t["reason"] == "stop":
             assert t["r"] <= -0.99
+    for t in backtest.simulate(c, "sabit"):
         if t["reason"] == "hedef":
             assert t["ret"] > 0
+
+
+def test_trail_stop_only_moves_up():
+    closes = [100, 105, 110, 120, 115, 108, 125, 90]
+    c = make_candles([float(x) for x in [100.0] * 20 + closes])
+    prev = None
+    for upto in range(20, len(c["c"])):
+        stop, hi = strategy.trail_stop(c, 20, 95.0, upto)
+        assert stop >= 95.0 and (prev is None or stop >= prev)   # asla aşağı inmez
+        prev = stop
+    assert hi == 125.0
 
 
 def test_backtest_conditions():
@@ -108,7 +120,7 @@ def test_scanner_new_flag_logic():
     import scanner
     st = strategy.Setup("uygun", 100.0, stop=95.0, target=115.0, rr=3.0)
     text = scanner.format_scan([("bist", "AAA.IS", st)], 0, "bist", previous=set())
-    assert "AAA 100.00₺ · stop %-5.3 · hedef %+15.0 · R/R 1:3.0 🆕" in text
+    assert "AAA 100.00₺ · stop %-5.3 · ilk direnç %+15.0 · R/R 1:3.0 🆕" in text
     assert "🆕" not in scanner.format_scan([("bist", "AAA.IS", st)], 0, "bist", previous={"AAA.IS"})
 
 

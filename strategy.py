@@ -3,6 +3,7 @@
 Tüm hesaplar i. muma kadar olan veriyi kullanır (ileriye bakmaz), böylece
 canlı /alim ve /backtest birebir aynı kuralları çalıştırır."""
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from data import fmt
 from indicators import atr_series, macd_series, pivots, rsi_series, sma_series, stoch_series
@@ -17,12 +18,24 @@ MAX_RSI = 55                 # RSI bu değerin altında olmalı (aşırı ısın
 MIN_RR = 2.0                 # risk/getiri en az 1:2
 STOP_BUFFER_ATR = 0.5        # stop = destek - 0.5 ATR
 MIN_TOUCHES = 1              # alım şartında kullanılacak desteğin en az temas sayısı
+TRAIL_ATR = 2.5              # çıkış: iz süren stop = en yüksek kapanış - 2.5 ATR (sadece yukarı gider)
+MAX_HOLD = 60                # en fazla kaç gün pozisyonda kalınır (backtest)
+RS_DAYS = 63                 # göreceli güç: son ~3 ay
+
+
+def _day(ts):
+    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
 
 
 class Prepared:
-    """Göstergeleri tüm seri için bir kez hesaplar (hepsi nedenseldir: i. değer sadece <=i kullanır)."""
-    def __init__(self, c):
+    """Göstergeleri tüm seri için bir kez hesaplar (hepsi nedenseldir: i. değer sadece <=i kullanır).
+    bench: karşılaştırma için endeks mumları (BIST için XU100, kripto için BTC)."""
+    def __init__(self, c, bench=None):
         self.c = c
+        self.bench = None
+        if bench and bench.get("c"):
+            days = [_day(t) for t in bench["t"]]
+            self.bench = (days, bench["c"], {d: k for k, d in enumerate(days)})
         h, l, cl, v = c["h"], c["l"], c["c"], c["v"]
         self.ma50, self.ma200 = sma_series(cl, 50), sma_series(cl, 200)
         self.rsi = rsi_series(cl)
@@ -59,6 +72,19 @@ class Check:
     ok: bool
     detail: str
     required: bool
+    info: bool = False   # sadece bilgi: karara etki etmez
+
+
+def rel_strength(P: Prepared, i: int):
+    """(hisse getirisi, endeks getirisi) son RS_DAYS mumda, hesaplanamazsa None."""
+    if P.bench is None or i < RS_DAYS:
+        return None
+    days, bc, pos = P.bench
+    k = pos.get(_day(P.c["t"][i]))
+    if k is None or k < RS_DAYS:
+        return None
+    cl = P.c["c"]
+    return cl[i] / cl[i - RS_DAYS] - 1, bc[k] / bc[k - RS_DAYS] - 1
 
 
 @dataclass
@@ -139,8 +165,14 @@ def setup_at(P: Prepared, i: int) -> Setup:
         "-" if va is None else f"Hacim ortalamanın {c['v'][i] / va:.1f} katı, mum {'yeşil' if c['c'][i] > c['o'][i] else 'kırmızı'}",
         False)
 
+    # ---------- bilgi (karara etki etmez) ----------
+    rs = rel_strength(P, i)
+    if rs is not None:
+        checks.append(Check("Endeksten güçlü (son 3 ay)", rs[0] > rs[1],
+                            f"Hisse %{rs[0] * 100:+.1f} · endeks %{rs[1] * 100:+.1f}", False, info=True))
+
     req = [x for x in checks if x.required]
-    conf = [x for x in checks if not x.required]
+    conf = [x for x in checks if not x.required and not x.info]
     n_req = sum(x.ok for x in req)
     if n_req == len(req):
         verdict = "uygun" if any(x.ok for x in conf) else "teyit"
@@ -151,11 +183,25 @@ def setup_at(P: Prepared, i: int) -> Setup:
     return Setup(verdict, price, checks, sup, res, stop, target, rr)
 
 
-def evaluate(c) -> Setup:
+def evaluate(c, bench=None) -> Setup:
     """Son mum için kurulum."""
     if len(c["c"]) <= WARMUP:
         return Setup("veri", c["c"][-1] if c["c"] else 0.0)
-    return setup_at(Prepared(c), len(c["c"]) - 1)
+    return setup_at(Prepared(c, bench), len(c["c"]) - 1)
+
+
+def trail_stop(c, entry_idx, initial_stop, upto=None):
+    """entry_idx'te açılan pozisyonun upto (dahil) kapanışına göre iz süren stopu.
+    Kural: stop = max(önceki stop, en yüksek kapanış - TRAIL_ATR * ATR), sadece yukarı gider."""
+    from indicators import atr_series
+    atr = atr_series(c["h"], c["l"], c["c"])
+    upto = len(c["c"]) - 1 if upto is None else upto
+    stop, hi = initial_stop, c["c"][entry_idx]
+    for j in range(entry_idx + 1, upto + 1):
+        hi = max(hi, c["c"][j])
+        if atr[j] is not None:
+            stop = max(stop, hi - TRAIL_ATR * atr[j])
+    return stop, hi
 
 
 def levels(c, n=3):
@@ -171,21 +217,28 @@ def format_setup(name, u, st: Setup, live_price=None) -> str:
     if st.verdict == "veri":
         return "\n".join(out)
     req = [x for x in st.checks if x.required]
-    conf = [x for x in st.checks if not x.required]
+    conf = [x for x in st.checks if not x.required and not x.info]
+    info = [x for x in st.checks if x.info]
     out += ["", f"Ana şartlar ({sum(x.ok for x in req)}/{len(req)}, hepsi gerekli)"]
     out += [f"{'✅' if x.ok else '❌'} {x.name}\n     {x.detail}" for x in req]
     out += ["", f"Teyit ({sum(x.ok for x in conf)}/{len(conf)}, en az 1 gerekli)"]
     out += [f"{'✅' if x.ok else '▫️'} {x.name} · {x.detail}" for x in conf]
+    if info:
+        out += ["", "Bilgi (karara etki etmez)"]
+        out += [f"{'💪' if x.ok else '🐢'} {x.name}: {'evet' if x.ok else 'hayır'} · {x.detail}" for x in info]
     out += ["", "🧱 Seviyeler"]
     out += [f"Direnç: {fmt(x['price'])}{u} ({x['touches']} temas)" for x in reversed(st.resistances[:3])]
     out.append(f"➡️ Fiyat: {fmt(live_price or st.price)}{u}")
     out += [f"Destek: {fmt(x['price'])}{u} ({x['touches']} temas)" for x in st.supports[:3]]
     if st.verdict in ("uygun", "teyit") and st.stop:
         risk = (st.price / st.stop - 1) * 100
-        plan = f"Kurallara göre: stop {fmt(st.stop)}{u} (%-{risk:.1f})"
+        out += ["", "📐 Kurallara göre plan",
+                f"Başlangıç stopu: {fmt(st.stop)}{u} (%-{risk:.1f}, desteğin 0.5 ATR altı)",
+                f"Çıkış: iz süren stop · en yüksek kapanışın {TRAIL_ATR:g} ATR altı, sadece yukarı gider"]
         if st.target:
-            plan += f" · hedef {fmt(st.target)}{u} (%+{(st.target / st.price - 1) * 100:.1f}) · R/R 1:{st.rr:.1f}"
-        out += ["", "📐 " + plan]
+            out.append(f"İlk direnç: {fmt(st.target)}{u} (%+{(st.target / st.price - 1) * 100:.1f}) · "
+                       f"satış hedefi değil, R/R şartı için")
+        out.append("Aldıysan /pozisyon ile ekle, stopu bot her gün güncellesin.")
     out += ["", "ℹ️ Günlük mumlarla hesaplanır; gün kapanana kadar sonuç değişebilir. "
                 "Geçmiş performans için /backtest kullan.",
             "⚠️ Kural tabanlı bir kontrol listesidir, yatırım tavsiyesi değildir."]
