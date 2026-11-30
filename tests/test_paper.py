@@ -107,3 +107,21 @@ def test_validation_and_commands(setup):
     assert "durduruldu" in cmd_sim(store, d, ["durdur"])
     assert paper.tick(store, d, now=now_after(d), scan_fn=cand()) == []   # durdurulmuşken işlem yok
     assert "silindi" in cmd_sim(store, d, ["sifirla"]) and paper.load(store) is None
+
+
+def test_catch_up_after_downtime_sells_at_stop(setup):
+    """Bot günlerce kapalı kaldı: stop arada tetiklendi, fiyat sonra daha da düştü.
+    Açılınca bugünkü fiyattan değil, stopun tetiklendiği günün fiyatından satılmalı."""
+    store, d = setup
+    paper.start(store, d, 50000, "uzun", "bist", now=0)
+    paper.tick(store, d, now=now_after(d), scan_fn=cand())
+    assert "AAA.IS" in paper.load(store)["positions"]
+    d.series("AAA.IS", [100.0] * 30 + [99.0, 98.0, 97.0, 85.0, 80.0])
+    d.c["AAA.IS"]["o"][-3] = 97.5; d.c["AAA.IS"]["l"][-3] = 94.0    # 3. gün gün içinde 95 stopu deldi
+    d.series("XU100.IS", [1000.0] * 35)
+    msgs = paper.tick(store, d, now=now_after(d), scan_fn=lambda *a: [])
+    s = paper.load(store)
+    t = s["trades"][-1]
+    assert not s["positions"] and t["reason"] == "stop (gün içi)"
+    assert -0.055 < t["ret"] < -0.05                                    # 95'ten satıldı, 80'den değil
+    assert s["last_tick"] == now_after(d) and any("SİM SAT" in m for m in msgs)

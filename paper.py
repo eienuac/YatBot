@@ -179,6 +179,32 @@ def _closed_day(data, market, now):
 
 
 # ---------------------------------------------------------------- ana döngü
+def _catch_up(s, data, market, day, now, cfg, msgs):
+    for sym in [x for x, p in s["positions"].items() if p["market"] == market and p["last_day"] < day]:
+        p = s["positions"][sym]
+        try:
+            c = data.candles(market, sym, "1d", 120)
+        except Exception:
+            continue
+        atr = atr_series(c["h"], c["l"], c["c"])
+        k = pz.last_closed_index(market, c, now)
+        for j in range(k + 1):
+            dj = pz.day_of(c["t"][j])
+            if dj <= p["last_day"]:
+                continue
+            if c["l"][j] <= p["stop"]:
+                _sell(s, sym, min(p["stop"], c["o"][j]), "stop (gün içi)", now, msgs)
+                break
+            p["hi"] = max(p["hi"], c["c"][j])
+            if atr[j]:
+                p["stop"] = max(p["stop"], p["hi"] - cfg["trail"] * atr[j])
+            p["days"] += 1
+            p["last_day"], p["last"] = dj, c["c"][j]
+            if p["days"] >= cfg["hold"]:
+                _sell(s, sym, c["c"][j], f"{cfg['hold']} gün doldu", now, msgs)
+                break
+
+
 def tick(store, data, now=None, scan_fn=None):
     """Botun her kontrol turunda çağrılır. Bildirim mesajları döner."""
     s = load(store)
@@ -189,7 +215,22 @@ def tick(store, data, now=None, scan_fn=None):
     cfg = MODES[s["mode"]]
     _update_fx(s, data, now)
 
-    # 1) her tur: güncel fiyat stopa geldi mi?
+    heavy = now - s.get("last_heavy", 0) >= HEAVY_EVERY
+    days = {}
+    if heavy:
+        s["last_heavy"] = now
+        for market in MARKETS[s["market"]]:
+            try:
+                days[market] = _closed_day(data, market, now)
+            except Exception as e:
+                log.warning("Sim: %s günü alınamadı: %s", market, e)
+        # 1) açık pozisyonlar: kapanmış yeni mumlarla stop/iz stop/süre.
+        #    Bot kapalı kaldıysa aradaki günler burada sırayla işlenir; stop o gün tetiklendiyse
+        #    gerçek borsadaki stop emri gibi stop fiyatından satılır (bugünkü fiyattan değil).
+        for market, day in days.items():
+            _catch_up(s, data, market, day, now, cfg, msgs)
+
+    # 2) her tur: güncel fiyat stopa geldi mi?
     for sym in list(s["positions"]):
         p = s["positions"][sym]
         try:
@@ -200,58 +241,28 @@ def tick(store, data, now=None, scan_fn=None):
         if price <= p["stop"]:
             _sell(s, sym, price, "stop" if p["stop"] <= p["stop0"] else "iz stop", now, msgs)
 
-    # 2) en fazla 10 dakikada bir: günlük mum işlemleri ve tarama
-    if now - s.get("last_heavy", 0) >= HEAVY_EVERY:
-        s["last_heavy"] = now
-        for market in MARKETS[s["market"]]:
-            try:
-                day = _closed_day(data, market, now)
-            except Exception as e:
-                log.warning("Sim: %s günü alınamadı: %s", market, e)
+    # 3) yeni kapanmış gün: tara ve al (kapalıyken kaçan günlerin sinyalleri geriye dönük alınmaz)
+    for market, day in days.items():
+        if day <= s["last_scan"].get(market, ""):
+            continue
+        try:
+            cands = (scan_fn or scan_market)(data, market, s["mode"], now, store)
+        except Exception as e:
+            log.warning("Sim taraması başarısız (%s): %s", market, e)
+            continue
+        s["last_scan"][market] = day
+        for cand in cands:
+            if len(s["positions"]) >= SLOTS:
+                break
+            if cand["symbol"] in s["positions"]:
                 continue
-            # 2a) açık pozisyonlar: kapanmış yeni mumlarla stop/süre
-            for sym in [x for x, p in s["positions"].items() if p["market"] == market and p["last_day"] < day]:
-                p = s["positions"][sym]
-                try:
-                    c = data.candles(market, sym, "1d", 120)
-                except Exception:
-                    continue
-                atr = atr_series(c["h"], c["l"], c["c"])
-                k = pz.last_closed_index(market, c, now)
-                for j in range(k + 1):
-                    dj = pz.day_of(c["t"][j])
-                    if dj <= p["last_day"]:
-                        continue
-                    if c["l"][j] <= p["stop"]:
-                        _sell(s, sym, min(p["stop"], c["o"][j]), "stop (gün içi)", now, msgs)
-                        break
-                    p["hi"] = max(p["hi"], c["c"][j])
-                    if atr[j]:
-                        p["stop"] = max(p["stop"], p["hi"] - cfg["trail"] * atr[j])
-                    p["days"] += 1
-                    p["last_day"], p["last"] = dj, c["c"][j]
-                    if p["days"] >= cfg["hold"]:
-                        _sell(s, sym, c["c"][j], f"{cfg['hold']} gün doldu", now, msgs)
-                        break
-            # 2b) yeni kapanmış gün: tara ve al
-            if day > s["last_scan"].get(market, ""):
-                try:
-                    cands = (scan_fn or scan_market)(data, market, s["mode"], now, store)
-                except Exception as e:
-                    log.warning("Sim taraması başarısız (%s): %s", market, e)
-                    continue
-                s["last_scan"][market] = day
-                for cand in cands:
-                    if len(s["positions"]) >= SLOTS:
-                        break
-                    if cand["symbol"] in s["positions"]:
-                        continue
-                    try:
-                        price = float(data.price(market, cand["symbol"]))
-                    except Exception:
-                        continue
-                    cand["day"] = day
-                    _buy(s, cand, price, now, msgs)
+            try:
+                price = float(data.price(market, cand["symbol"]))
+            except Exception:
+                continue
+            cand["day"] = day
+            _buy(s, cand, price, now, msgs)
+    s["last_tick"] = now
     save(store, s)
     return msgs
 
@@ -294,7 +305,9 @@ def status_text(store, data, now=None):
         out += ["", f"📊 Kapanan işlem: {len(tr)} · kazanan {len(wins)} (%{len(wins) / len(tr) * 100:.0f}) · "
                     f"toplam {sum(t['pnl'] for t in tr):+,.0f}{u}"]
     last = ", ".join(f"{m}: {d}" for m, d in s["last_scan"].items()) or "henüz yok (ilk tarama birkaç dakika içinde)"
-    out += ["", f"Son tarama (kapanmış gün): {last}",
+    upd = datetime.fromtimestamp(s["last_tick"]).strftime("%d.%m %H:%M") if s.get("last_tick") else "henüz yok"
+    out += ["", f"Son tarama (kapanmış gün): {last} · son güncelleme {upd}",
+            "💾 Kayıtlıdır: bot kapalıyken geçen günler açılınca sırayla işlenir (stoplar dahil).",
             "ℹ️ Sanal işlemlerdir; gerçek emir gönderilmez. Kayma ve vergi dahil değildir. "
             "BIST fiyatları ~15 dk gecikmeli."]
     save(store, s)

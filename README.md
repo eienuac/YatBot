@@ -95,6 +95,11 @@ Bot her gün mumlar kapanınca (BIST ~18:30, kripto 03:00) tarar, sinyal verenle
 (risk %1, en fazla 1/5, en fazla 5 pozisyon, %0.1 komisyon), stopları her dakika kontrol eder, iz süren stopu her gün
 yükseltir. Her alım-satım Telegram'a bildirilir; web'de "🎮 Simülasyon" sekmesi. Gerçek emir gönderilmez.
 
+**Kayıtlıdır:** Simülasyon `fiyatbot.db` dosyasında tutulur; bilgisayarı ya da botu kapatıp açınca kaldığı yerden
+devam eder. Kapalı kalınan günler açılışta sırayla işlenir: stop o günlerde tetiklendiyse, borsadaki gerçek bir stop
+emri gibi stop fiyatından satılmış sayılır. Kapalıyken kaçan **yeni alım** sinyalleri geriye dönük alınmaz.
+Simülasyonu normalde Telegram botu ilerletir; sadece `web.bat` açıksa site ilerletir.
+
 ### 📂 Pozisyon takibi
 | Komut | Açıklama |
 |---|---|

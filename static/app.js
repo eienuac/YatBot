@@ -318,6 +318,7 @@ async function loadSim() {
       <div class="row"><button class="ghost" data-sim="${s.active ? "durdur" : "devam"}">${s.active ? "Durdur" : "Devam et"}</button>
       <button class="ghost" data-sim="sifirla">Sıfırla</button></div></div>
     <p class="muted small">Piyasa: ${esc(s.market)} · başlangıç ${esc(s.started)} · aynı sürede ${bench}</p>
+    <p class="muted small">Kayıtlı · son güncelleme ${esc(s.updated || "henüz yok")} — botu kapatıp açınca kaldığı yerden devam eder</p>
     <div class="grid4" style="margin-top:10px">
       <div class="stat"><div class="k">Bakiye</div><div class="v">${num(s.equity, 0)}${u}</div></div>
       <div class="stat"><div class="k">Kâr / zarar</div><div class="v">${pct(s.ret_pct, 2)}</div></div>

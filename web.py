@@ -377,12 +377,29 @@ def api_sim():
             "started": s["started_str"], "currency": paper.currency(s), "start_cash": s["start_cash"],
             "equity": eq, "cash": s["cash"], "ret_pct": (eq / s["start_cash"] - 1) * 100, "bench": bench,
             "last_scan": s["last_scan"],
+            "updated": datetime.fromtimestamp(s["last_tick"]).strftime("%d.%m %H:%M") if s.get("last_tick") else None,
             "positions": [{"symbol": display(k), "entry": p["entry"], "last": p["last"], "stop": p["stop"],
                            "days": p["days"], "kind": p["kind"],
                            "ret_pct": (p["qty"] * p["last"] * paper._factor(s, p["market"]) * (1 - paper.FEE) / p["cost"] - 1) * 100}
                           for k, p in s["positions"].items()],
             "trades": tr[-50:][::-1], "n_trades": len(tr), "wins": sum(t["pnl"] > 0 for t in tr),
             "pnl_closed": sum(t["pnl"] for t in tr)}
+
+
+SIM_STALE = 300  # Telegram botu bu kadar süredir simülasyonu ilerletmediyse site ilerletir
+
+
+def _sim_loop():
+    """Sadece web.bat açıkken (Telegram botu kapalı) simülasyon durmasın diye.
+    Bot çalışıyorsa her dakika kendisi ilerletir; site o zaman karışmaz."""
+    while True:
+        time.sleep(60)
+        try:
+            s = paper.load(store)
+            if s and s["active"] and time.time() - s.get("last_tick", 0) > SIM_STALE:
+                paper.tick(store, data)
+        except Exception as e:
+            print(f"Simülasyon güncellenemedi: {e}")
 
 
 @app.post("/api/sim")
@@ -405,6 +422,7 @@ def main():
     if host != "127.0.0.1" and not PASSWORD:
         print("⚠️  WEB_HOST dışarıya açık ama WEB_PASSWORD boş! Ağdaki herkes siteye girebilir.")
     print(f"YatBot web: http://{'localhost' if host in ('127.0.0.1', '0.0.0.0') else host}:{port}")
+    threading.Thread(target=_sim_loop, daemon=True).start()
     uvicorn.run(app, host=host, port=port, log_level="warning")
 
 
