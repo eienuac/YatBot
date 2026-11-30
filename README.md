@@ -182,6 +182,19 @@ Destek/direnç: son ~1 yılın salınım tepe/dipleri bulunur, birbirine yakın 
   **20 günlük zirve + 1.5x hacim, 1.5 ATR iz stop, en fazla 10 gün** iki piyasada ve iki dönemde de kârlı:
   BIST 766 işlem, kazanma %42, ort. %+1.04 (t=3.6); 50.000₺ portföy yıllık ~%+24, BIST 100 ~%+11.
 
+## Seviyelerde mum okuma (price action) testi (BIST 2016-11 → 2026-06, 161 bin hisse-gün)
+
+| Durum | Sonuç |
+|---|---|
+| **Sahte kırılım** (kırıp 1-3 günde geri döndü) | ✅ Sonrası kötü (2 hafta %-0.5, 1 ay %-1.0, t=-5.4), kriptoda da. Botta ⚠️ uyarı |
+| **Hacimli güçlü kırılım** | ✅ Sonrası iyi (1 ay %+1.3, t=3.0). Hacimsiz kırılım daha zayıf. Zayıf kapanışta ⚠️ uyarı |
+| Zirveden ret (55g zirveyi test edip kıramayan mum) | ❌ Beklenenin tersi: sonrası ortalamadan iyi (1 ay %+1.4, t=3.6) |
+| Destekten tepki (özellikle düşük hacimli) | ❌ Beklenenin tersi: sonrası kötü (t=-4.6) |
+| Dirençten ret, kırılım sonrası geri test, hacimsiz geri çekilme | ⚪ Etkisiz |
+
+Sahte kırılımda otomatik satış test edildi: kaybı küçültüyor ama toplam getiriyi düşürüyor (kırılım: işlem başına
+%+8.1 → %+6.6). Bu yüzden sadece uyarı olarak gösterilir, kararı değiştirmez.
+
 ## Hisse bazında analiz (77 hisse, 2016-2026)
 
 - Bot 77 hissenin 75'inde ortalamada kârlı işlem yaptı ama **hangi hissede iyi çalıştığı kalıcı değil**:

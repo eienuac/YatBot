@@ -175,3 +175,23 @@ def test_breakout():
     assert not strategy.evaluate_breakout(c).ok
     trades = backtest.simulate(make_candles(wavy_uptrend(600)), kind="kirilim")
     assert all(t["reason"] in ("stop", "iz stop", "süre", "açık") for t in trades)
+
+
+def test_fake_breakout_warning():
+    base = [100.0 + 2 * math.sin(i / 3) for i in range(300)]
+    c = make_candles(base + [115.0, 98.0])            # zirveyi kırdı, ertesi gün altına döndü
+    P = strategy.Prepared(c)
+    assert strategy.fake_breakout_at(P, len(c["c"]) - 1) is not None
+    assert any("Sahte kırılım" in w for w in strategy.setup_at(P, len(c["c"]) - 1).warn)
+    c2 = make_candles(base + [115.0, 117.0])          # kırılım tuttu: uyarı yok
+    assert strategy.fake_breakout_at(strategy.Prepared(c2), len(c2["c"]) - 1) is None
+
+
+def test_weak_close_warning():
+    base = [100.0 + 0.3 * i + 3 * math.sin(i / 4) for i in range(300)]
+    c = make_candles(base)
+    top = max(c["h"][:-1]) * 1.05
+    c["c"][-1], c["o"][-1], c["h"][-1], c["l"][-1] = top, top * 0.97, top * 1.08, top * 0.96   # uzun üst gölge
+    c["v"][-1] = 3000.0
+    b = strategy.evaluate_breakout(c)
+    assert b.ok and any("zayıf kapandı" in w for w in b.warn)

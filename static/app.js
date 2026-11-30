@@ -265,6 +265,7 @@ function renderSetup(d) {
   const req = s.checks.filter((x) => x.required), conf = s.checks.filter((x) => !x.required && !x.info), info = s.checks.filter((x) => x.info);
   let h = `<div class="row" style="justify-content:space-between"><h3>📉 Geri çekilme (/alim)</h3>${verdictPill(s.verdict)}</div>
     <p class="small muted">${esc(s.label)}</p>`;
+  (s.warn || []).forEach((x) => { h += `<div class="banner warn small" style="margin-top:6px">${esc(x)}</div>`; });
   if (s.market) h += `<div class="banner ${s.market.ok ? "ok" : "warn"} small">${s.market.ok ? "✅" : "❌"} Piyasa filtresi: ${esc(s.market.detail)}</div>`;
   if (req.length) {
     h += `<h3 style="margin-top:10px">Ana şartlar (${req.filter((x) => x.ok).length}/${req.length}, hepsi gerekli)</h3>${checkList(req)}`;
@@ -287,6 +288,7 @@ function renderBreakout(d) {
   let h = `<div class="row" style="justify-content:space-between"><h3>🚀 Kırılım (/kirilim)</h3>
     <span class="pill ${b.ok ? "ok" : ""}">${b.ok ? "✅ Sinyal var" : "❌ Sinyal yok"}</span></div>`;
   h += b.checks.length ? checkList(b.checks) : `<p class="empty">Yeterli veri yok.</p>`;
+  (b.warn || []).forEach((x) => { h += `<div class="banner warn small" style="margin-top:6px">${esc(x)}</div>`; });
   if (b.ok) h += `<div class="banner ok small">📐 Başlangıç stopu <b>${num(b.stop)}${esc(d.unit)}</b> (${pct((b.stop / d.price - 1) * 100)}) · çıkış: iz süren stop</div>`;
   h += `<p class="muted small">Kırılım sadece yükselen trendde test edildi (4 yılda kazanma ~%43); yatay/karışık grafiklerde zarar ettirdi.</p>`;
   $("#an-breakout").innerHTML = h;
@@ -297,6 +299,7 @@ function renderShort(d) {
   let h = `<div class="row" style="justify-content:space-between"><h3>⚡ Kısa vade (/kisa · birkaç gün - 2 hafta)</h3>
     <span class="pill ${b.ok ? "ok" : ""}">${b.ok ? "✅ Sinyal var" : "❌ Sinyal yok"}</span></div>`;
   h += b.checks.length ? checkList(b.checks) : `<p class="empty">Yeterli veri yok.</p>`;
+  (b.warn || []).forEach((x) => { h += `<div class="banner warn small" style="margin-top:6px">${esc(x)}</div>`; });
   if (b.ok) h += `<div class="banner ok small">📐 Başlangıç stopu <b>${num(b.stop)}${esc(d.unit)}</b> (${pct((b.stop / d.price - 1) * 100)}) · iz süren stop 1.5 ATR · en fazla 10 gün</div>`;
   h += `<p class="muted small">3 yıllık testte BIST ve kriptoda iki dönemde de kârlı; kazanma ~%40, kazançlar kayıplardan büyük.</p>`;
   $("#an-short").innerHTML = h;

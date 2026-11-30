@@ -132,6 +132,7 @@ class Setup:
     regime: str | None = None
     market: tuple | None = None   # (uygun mu, açıklama) - piyasa filtresi
     short: object = None          # kısa vade sinyali (Breakout), taramada doldurulur
+    warn: list = field(default_factory=list)   # bilgi uyarıları (karara etki etmez)
 
 
 LABELS = {
@@ -252,7 +253,8 @@ def setup_at(P: Prepared, i: int) -> Setup:
     market = market_at(P, i) if P.market_filter else None
     if verdict in ("uygun", "teyit") and market is not None and not market[0]:
         verdict = "piyasa"
-    return Setup(verdict, price, checks, sup, res, stop, target, rr, regime_at(P, i), market)
+    return Setup(verdict, price, checks, sup, res, stop, target, rr, regime_at(P, i), market,
+                 warn=warnings_at(P, i))
 
 
 @dataclass
@@ -262,6 +264,40 @@ class Breakout:
     stop: float | None
     checks: list
     regime: str | None
+    warn: list = field(default_factory=list)
+
+
+def fake_breakout_at(P: Prepared, i: int, days: int = 3):
+    """Son 1-3 günde kırılan bir seviyenin (en yakın direnç, 20 veya 55 günlük zirve) altına dönüldüyse
+    o seviyeyi döner, yoksa None. 9.5 yıllık BIST testinde sonrası ortalamadan kötü (t=-5.4), kriptoda da."""
+    c = P.c["c"]
+    for j in range(max(i - days, WARMUP + 1), i):
+        lvls = [x for x in (P.hh[j], P.hh20[j]) if x]
+        res_prev = levels_at(P, j - 1)[1]
+        if res_prev:
+            lvls.append(res_prev[0]["price"])
+        for r in lvls:
+            if c[j] > r >= c[j - 1] and c[i] < r:
+                return r
+    return None
+
+
+def warnings_at(P: Prepared, i: int) -> list:
+    out = []
+    r = fake_breakout_at(P, i)
+    if r is not None:
+        out.append(f"⚠️ Sahte kırılım: son 3 günde {fmt(r)} seviyesi kırıldı ama fiyat tekrar altına döndü "
+                   "(testte sonrası ortalamadan kötü gitti)")
+    return out
+
+
+def _close_strength_warn(P: Prepared, i: int) -> list:
+    c = P.c
+    rng = c["h"][i] - c["l"][i]
+    if rng > 0 and c["c"][i] - c["l"][i] < 0.75 * rng:
+        return ["⚠️ Kırılım mumu zayıf kapandı (mumun üst çeyreğinde değil); testte hacimli ve güçlü "
+                "kapanışlı kırılımlar daha iyi sonuç verdi"]
+    return []
 
 
 def breakout_at(P: Prepared, i: int) -> Breakout:
@@ -278,7 +314,8 @@ def breakout_at(P: Prepared, i: int) -> Breakout:
               f"Hacim ortalamanın {c['v'][i] / va:.1f} katı", True),
     ]
     ok = all(x.ok for x in checks)
-    return Breakout(ok, price, price - BO_STOP_ATR * atr, checks, reg)
+    warn = warnings_at(P, i) + (_close_strength_warn(P, i) if ok else [])
+    return Breakout(ok, price, price - BO_STOP_ATR * atr, checks, reg, warn)
 
 
 def short_at(P: Prepared, i: int) -> Breakout:
@@ -295,7 +332,8 @@ def short_at(P: Prepared, i: int) -> Breakout:
               f"Hacim ortalamanın {c['v'][i] / va:.1f} katı", True),
     ]
     ok = all(x.ok for x in checks)
-    return Breakout(ok, price, price - SHORT_TRAIL_ATR * atr, checks, regime_at(P, i))
+    warn = warnings_at(P, i) + (_close_strength_warn(P, i) if ok else [])
+    return Breakout(ok, price, price - SHORT_TRAIL_ATR * atr, checks, regime_at(P, i), warn)
 
 
 def evaluate_short(c) -> Breakout:
@@ -310,6 +348,8 @@ def format_short(name, u, b: Breakout, live_price=None) -> str:
         return "\n".join(out + ["❔ Yeterli veri yok."])
     out.append("✅ KISA VADE SİNYALİ VAR (kurallara göre)" if b.ok else "❌ Kısa vade sinyali yok")
     out += [""] + [f"{'✅' if x.ok else '❌'} {x.name}\n     {x.detail}" for x in b.checks]
+    if b.warn:
+        out += [""] + b.warn
     if b.ok and b.stop:
         out += ["", "📐 Kurallara göre plan",
                 f"Başlangıç stopu: {fmt(b.stop)}{u} (%{(b.stop / b.price - 1) * 100:+.1f}, kapanış − {SHORT_TRAIL_ATR:g} ATR)",
@@ -341,6 +381,8 @@ def format_breakout(name, u, b: Breakout, live_price=None) -> str:
         return "\n".join(out + ["❔ Yeterli veri yok."])
     out.append("✅ KIRILIM SİNYALİ VAR (kurallara göre)" if b.ok else "❌ Kırılım sinyali yok")
     out += [""] + [f"{'✅' if x.ok else '❌'} {x.name}\n     {x.detail}" for x in b.checks]
+    if b.warn:
+        out += [""] + b.warn
     if b.ok and b.stop:
         out += ["", "📐 Kurallara göre plan",
                 f"Başlangıç stopu: {fmt(b.stop)}{u} (%{(b.stop / b.price - 1) * 100:+.1f}, kapanış − {BO_STOP_ATR:g} ATR)",
@@ -399,6 +441,8 @@ def format_setup(name, u, st: Setup, live_price=None) -> str:
     out += [f"{'✅' if x.ok else '❌'} {x.name}\n     {x.detail}" for x in req]
     out += ["", f"Teyit ({sum(x.ok for x in conf)}/{len(conf)}, en az 1 gerekli)"]
     out += [f"{'✅' if x.ok else '▫️'} {x.name} · {x.detail}" for x in conf]
+    if st.warn:
+        out += [""] + st.warn
     if info:
         out += ["", "Bilgi (karara etki etmez)"]
         out += [f"{'💪' if x.ok else '🐢'} {x.name}: {'evet' if x.ok else 'hayır'} · {x.detail}" for x in info]

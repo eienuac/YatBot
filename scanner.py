@@ -138,6 +138,8 @@ def _line(market, sym, st, new):
     elif st.target is None and st.stop:
         parts.append("üstte direnç yok")
     parts += _rs(st)
+    if st.warn:
+        parts.append("⚠️ sahte kırılım")
     return "• " + " · ".join(parts) + (" 🆕" if new else "")
 
 
@@ -147,6 +149,10 @@ def _bo_line(market, sym, b, new):
     vol = next((x.detail for x in b.checks if "Hacim" in x.name), "")
     if vol:
         parts.append(vol.replace("Hacim ortalamanın", "hacim"))
+    if any("Sahte" in w for w in b.warn):
+        parts.append("⚠️ sahte kırılım")
+    elif b.warn:
+        parts.append("⚠️ zayıf kapanış")
     return "• " + " · ".join(parts) + (" 🆕" if new else "")
 
 

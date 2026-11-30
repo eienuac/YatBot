@@ -195,11 +195,11 @@ def api_analyze(q: str):
     return {
         "symbol": display(symbol), "full": symbol, "market": market, "unit": unit(market, symbol),
         "price": price, "regime": _regime(st.regime or bo.regime),
-        "setup": {"verdict": st.verdict, "label": strategy.LABELS[st.verdict], "checks": _checks(st.checks),
+        "setup": {"verdict": st.verdict, "label": strategy.LABELS[st.verdict], "checks": _checks(st.checks), "warn": st.warn,
                   "stop": st.stop, "target": st.target, "rr": st.rr,
                   "market": None if st.market is None else {"ok": st.market[0], "detail": st.market[1]}},
-        "breakout": {"ok": bo.ok, "stop": bo.stop, "checks": _checks(bo.checks)},
-        "short": {"ok": sh.ok, "stop": sh.stop, "checks": _checks(sh.checks)},
+        "breakout": {"ok": bo.ok, "stop": bo.stop, "checks": _checks(bo.checks), "warn": bo.warn},
+        "short": {"ok": sh.ok, "stop": sh.stop, "checks": _checks(sh.checks), "warn": sh.warn},
         "levels": {"support": sup, "resistance": res},
         "report": report,
         "candles": [{"time": a, "open": o, "high": h, "low": l, "close": x}
