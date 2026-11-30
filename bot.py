@@ -16,6 +16,7 @@ from data import MarketData
 from engine import run_checks
 import scanner
 import positions
+import paper
 from storage import Store
 
 load_dotenv()
@@ -72,6 +73,10 @@ async def yardim(update: Update, ctx):
 async def check_job(ctx: ContextTypes.DEFAULT_TYPE):
     msgs = await asyncio.to_thread(run_checks, store, data, time.time())
     msgs += await asyncio.to_thread(positions.run_positions, store, data, time.time())
+    try:
+        msgs += await asyncio.to_thread(paper.tick, store, data, time.time())
+    except Exception:
+        log.exception("Simülasyon turu hatası")
     for m in msgs:
         await ctx.bot.send_message(OWNER, m)
 
@@ -210,9 +215,11 @@ MENU = [
     ("firsat", "Piyasayı tara: geri çekilme + kırılım fırsatları"),
     ("alim", "Geri çekilme analizi + grafik · /alim THYAO"),
     ("kirilim", "Kırılım analizi + grafik · /kirilim THYAO"),
+    ("kisa", "Kısa vade analizi (birkaç gün - 2 hafta) · /kisa THYAO"),
     ("check", "Tüm göstergeler + grafik · /check BTC"),
     ("backtest", "Stratejinin geçmiş performansı · /backtest THYAO"),
     ("haber", "Haberleri yapay zekâya yorumlat · /haber THYAO"),
+    ("sim", "Sanal bakiyeyle otomatik al-sat simülasyonu · /sim baslat 50000"),
     ("pozisyon", "Pozisyon ekle, stopu bot takip etsin · /pozisyon THYAO 330"),
     ("pozisyonlar", "Açık pozisyonların durumu"),
     ("kapat", "Pozisyonu takipten çıkar · /kapat 1"),
@@ -248,9 +255,11 @@ def main():
                                                          "destek/direnç ve kurulum")))
     app.add_handler(CommandHandler("kirilim", photo_handler(lambda d, s: c.kirilim_report(d, s, store), "/kirilim THYAO",
                                                             "kırılım analizi")))
+    app.add_handler(CommandHandler("kisa", photo_handler(lambda d, s: c.kisa_report(d, s, store), "/kisa THYAO",
+                                                         "kısa vade analizi")))
     for name, fn in {"alarm": c.cmd_alarm, "degisim": c.cmd_degisim, "rsi": c.cmd_rsi,
                      "kesisim": c.cmd_kesisim, "liste": c.cmd_liste, "sil": c.cmd_sil,
-                     "fiyat": c.cmd_fiyat, "kosul": c.cmd_kosul, "haber": c.cmd_haber, "pozisyon": c.cmd_pozisyon, "pozisyonlar": c.cmd_pozisyonlar,
+                     "fiyat": c.cmd_fiyat, "kosul": c.cmd_kosul, "haber": c.cmd_haber, "sim": c.cmd_sim, "pozisyon": c.cmd_pozisyon, "pozisyonlar": c.cmd_pozisyonlar,
                      "kapat": c.cmd_kapat, "tara": c.cmd_tara, "backtest": c.cmd_backtest, "gostergeler": c.cmd_gostergeler, "takip": c.cmd_takip, "cikar": c.cmd_cikar}.items():
         app.add_handler(CommandHandler(name, handler(fn)))
 

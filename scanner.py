@@ -87,6 +87,7 @@ def scan(data, scope="hepsi", extra=()):
         failed += len(syms) - len(got)
         for s, c in got.items():
             st = strategy.evaluate(c, bench, market_filter=True)
+            st.short = strategy.evaluate_short(c)
             if st.market is not None:
                 market_state = st.market
             results.append(("bist", s, st, strategy.evaluate_breakout(c)))
@@ -99,8 +100,9 @@ def scan(data, scope="hepsi", extra=()):
             if c is None or not c["c"]:
                 failed += 1
             else:
-                results.append(("crypto", s, strategy.evaluate(c, btc if s != "BTCUSDT" else None),
-                                strategy.evaluate_breakout(c)))
+                st = strategy.evaluate(c, btc if s != "BTCUSDT" else None)
+                st.short = strategy.evaluate_short(c)
+                results.append(("crypto", s, st, strategy.evaluate_breakout(c)))
     return results, failed, market_state
 
 
@@ -156,6 +158,7 @@ def format_scan(results, failed, scope, previous=(), market_state=None, newsmap=
     for k in by:  # en iyi R/R önce
         by[k].sort(key=lambda x: -(x[2].rr or 99))
     bos = [(m, s, bo) for m, s, st, bo in results if bo.ok]
+    shorts = [(m, s, st.short) for m, s, st, bo in results if st.short is not None and st.short.ok]
     n_bist = sum(r[0] == "bist" for r in results)
     n_cr = sum(r[0] == "crypto" for r in results)
     regs = {}
@@ -176,6 +179,10 @@ def format_scan(results, failed, scope, previous=(), market_state=None, newsmap=
     out += [_line(m, s, st, "G:" + s not in previous) + _news_tag(newsmap, s) for m, s, st in by["uygun"]] or ["Şu an yok."]
     out += ["", f"🚀 KIRILIM · yükselen trendde 55 günlük zirve + hacim ({len(bos)})"]
     out += [_bo_line(m, s, b, "K:" + s not in previous) + _news_tag(newsmap, s) for m, s, b in bos] or ["Şu an yok."]
+    out += ["", f"⚡ KISA VADE · 20 günlük zirve + hacim, birkaç gün - 2 hafta ({len(shorts)})"]
+    out += [_bo_line(m, s, b, "S:" + s not in previous) + _news_tag(newsmap, s) for m, s, b in shorts[:12]] or ["Şu an yok."]
+    if len(shorts) > 12:
+        out.append(f"… ve {len(shorts) - 12} tane daha")
     if by["piyasa"]:
         out += ["", f"🟡 Kurallar tamam ama piyasa filtresi 'bekle' diyor ({len(by['piyasa'])})"]
         out += [_line(m, s, st, False) for m, s, st in by["piyasa"]]
@@ -189,7 +196,7 @@ def format_scan(results, failed, scope, previous=(), market_state=None, newsmap=
         if len(by["izle"]) > 10:
             out.append(f"… ve {len(by['izle']) - 10} tane daha")
     out += ["", f"❌ Uygun değil: {len(by['yok'])} · ❔ veri yetersiz: {len(by['veri'])}",
-            "Detay ve grafik: /alim SEMBOL · /kirilim SEMBOL",
+            "Detay ve grafik: /alim SEMBOL · /kirilim SEMBOL · /kisa SEMBOL",
             "⚠️ Kural tabanlı tarama, yatırım tavsiyesi değildir. BIST ~15 dk gecikmeli."]
     text = "\n".join(out)
     return text if len(text) < 4000 else text[:3950] + "\n… (mesaj kısaltıldı)"
@@ -228,6 +235,7 @@ def run_scan(store, data, scope="hepsi"):
     text = format_scan(results, failed, scope, previous, market_state, newsmap)
     now = [f"G:{s}" for _, s, st, bo in results if st.verdict == "uygun"]
     now += [f"K:{s}" for _, s, st, bo in results if bo.ok]
+    now += [f"S:{s}" for _, s, st, bo in results if st.short is not None and st.short.ok]
     store.set(key, json.dumps(sorted(now)))
     log.info("Tarama (%s) %.1f sn sürdü", scope, time.time() - t0)
     return text

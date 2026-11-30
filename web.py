@@ -27,6 +27,7 @@ import backtest
 import commands as c
 import engine
 import news
+import paper
 import positions
 import scanner
 import strategy
@@ -145,6 +146,8 @@ def _scan_row(m, s, st, bo):
         "rs": None if rs is None else rs.ok,
         "missing": [x.name for x in st.checks if x.required and not x.ok] if st.verdict != "veri" else [],
         "breakout": bo.ok, "bo_stop_pct": _pct(bo.stop, bo.price) if bo.ok else None,
+        "short": bool(st.short and st.short.ok),
+        "short_stop_pct": _pct(st.short.stop, st.short.price) if st.short and st.short.ok else None,
     }
 
 
@@ -176,9 +179,10 @@ def api_analyze(q: str):
     n = len(d1["c"])
     if n > strategy.WARMUP:
         P = strategy.Prepared(d1, bench, market_filter=(market == "bist"))
-        st, bo = strategy.setup_at(P, n - 1), strategy.breakout_at(P, n - 1)
+        st, bo, sh = strategy.setup_at(P, n - 1), strategy.breakout_at(P, n - 1), strategy.short_at(P, n - 1)
     else:
         st, bo = strategy.Setup("veri", d1["c"][-1]), strategy.Breakout(False, d1["c"][-1], None, [], None)
+        sh = bo
     sup, res = strategy.levels(d1, n=4)
     t = [_day(x) for x in d1["t"]]
     cl = d1["c"]
@@ -195,6 +199,7 @@ def api_analyze(q: str):
                   "stop": st.stop, "target": st.target, "rr": st.rr,
                   "market": None if st.market is None else {"ok": st.market[0], "detail": st.market[1]}},
         "breakout": {"ok": bo.ok, "stop": bo.stop, "checks": _checks(bo.checks)},
+        "short": {"ok": sh.ok, "stop": sh.stop, "checks": _checks(sh.checks)},
         "levels": {"support": sup, "resistance": res},
         "report": report,
         "candles": [{"time": a, "open": o, "high": h, "low": l, "close": x}
@@ -337,7 +342,7 @@ def api_backtest(q: str, conds: str = ""):
     out = {"symbol": name, "unit": unit(market, symbol), "from": _day(cd["t"][start]), "to": _day(cd["t"][-1]),
            "buy_hold": bh, "strategies": []}
     for kind, label, mf in (("geri", "📉 Geri çekilme" + (" + piyasa filtresi" if market == "bist" else ""),
-                             market == "bist"), ("kirilim", "🚀 Kırılım", False)):
+                             market == "bist"), ("kirilim", "🚀 Kırılım", False), ("kisa", "⚡ Kısa vade", False)):
         tr = backtest.simulate(cd, "iz", bench, kind=kind, market_filter=mf)
         s = backtest._summary(tr)
         out["strategies"].append({
@@ -347,6 +352,50 @@ def api_backtest(q: str, conds: str = ""):
             "trades": [{"date": t["date"], "entry": t["entry"], "exit": t["exit"], "ret": t["ret"],
                         "reason": t["reason"], "days": t["days"]} for t in tr]})
     return out
+
+
+# ---------------------------------------------------------------- simülasyon
+@app.get("/api/sim")
+def api_sim():
+    s = paper.load(store)
+    if not s:
+        return {"exists": False}
+    for sym, p in s["positions"].items():
+        try:
+            p["last"] = float(data.price(p["market"], sym))
+        except Exception:
+            pass
+    eq = paper.equity(s)
+    bench = {}
+    for m, b0 in s.get("bench_start", {}).items():
+        try:
+            bench["BIST 100" if m == "bist" else "BTC"] = (float(data.price(m, paper.BENCH[m])) / b0 - 1) * 100
+        except Exception:
+            pass
+    tr = s["trades"]
+    return {"exists": True, "active": s["active"], "mode": paper.MODES[s["mode"]]["label"], "market": s["market"],
+            "started": s["started_str"], "currency": paper.currency(s), "start_cash": s["start_cash"],
+            "equity": eq, "cash": s["cash"], "ret_pct": (eq / s["start_cash"] - 1) * 100, "bench": bench,
+            "last_scan": s["last_scan"],
+            "positions": [{"symbol": display(k), "entry": p["entry"], "last": p["last"], "stop": p["stop"],
+                           "days": p["days"], "kind": p["kind"],
+                           "ret_pct": (p["qty"] * p["last"] * paper._factor(s, p["market"]) * (1 - paper.FEE) / p["cost"] - 1) * 100}
+                          for k, p in s["positions"].items()],
+            "trades": tr[-50:][::-1], "n_trades": len(tr), "wins": sum(t["pnl"] > 0 for t in tr),
+            "pnl_closed": sum(t["pnl"] for t in tr)}
+
+
+@app.post("/api/sim")
+async def api_sim_action(request: Request):
+    b = await request.json()
+    act = b.get("action")
+    if act == "start":
+        args = ["baslat", str(b.get("cash", 50000)), b.get("mode", "uzun"), b.get("market", "hepsi")]
+    elif act in ("durdur", "devam", "sifirla"):
+        args = [act]
+    else:
+        raise HTTPException(400, "Bilinmeyen işlem")
+    return _cmd(c.cmd_sim, args)
 
 
 def main():

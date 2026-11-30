@@ -49,6 +49,7 @@ function showTab(name) {
   if (name === "pozisyon") loadPositions();
   if (name === "alarm") loadAlerts();
   if (name === "analiz") resizeCharts();
+  if (name === "sim") loadSim();
 }
 $$("nav button").forEach((b) => b.addEventListener("click", () => { showTab(b.dataset.tab); history.replaceState(null, "", "#" + b.dataset.tab); }));
 
@@ -205,6 +206,7 @@ async function analyze(sym) {
   drawCharts(d);
   renderSetup(d);
   renderBreakout(d);
+  renderShort(d);
   renderNews(d.news, d.news_enabled);
   $("#an-report").textContent = d.report;
 }
@@ -289,6 +291,60 @@ function renderBreakout(d) {
   h += `<p class="muted small">Kırılım sadece yükselen trendde test edildi (4 yılda kazanma ~%43); yatay/karışık grafiklerde zarar ettirdi.</p>`;
   $("#an-breakout").innerHTML = h;
 }
+
+function renderShort(d) {
+  const b = d.short;
+  let h = `<div class="row" style="justify-content:space-between"><h3>⚡ Kısa vade (/kisa · birkaç gün - 2 hafta)</h3>
+    <span class="pill ${b.ok ? "ok" : ""}">${b.ok ? "✅ Sinyal var" : "❌ Sinyal yok"}</span></div>`;
+  h += b.checks.length ? checkList(b.checks) : `<p class="empty">Yeterli veri yok.</p>`;
+  if (b.ok) h += `<div class="banner ok small">📐 Başlangıç stopu <b>${num(b.stop)}${esc(d.unit)}</b> (${pct((b.stop / d.price - 1) * 100)}) · iz süren stop 1.5 ATR · en fazla 10 gün</div>`;
+  h += `<p class="muted small">3 yıllık testte BIST ve kriptoda iki dönemde de kârlı; kazanma ~%40, kazançlar kayıplardan büyük.</p>`;
+  $("#an-short").innerHTML = h;
+}
+
+/* ---------------- simülasyon ---------------- */
+async function loadSim() {
+  const out = $("#sim-out");
+  let s;
+  try { s = await api("/api/sim"); } catch (e) { out.innerHTML = `<div class="banner err">⚠️ ${esc(e.message)}</div>`; return; }
+  $("#sim-form").classList.toggle("hidden", s.exists);
+  if (!s.exists) { out.innerHTML = `<div class="card empty">Henüz simülasyon yok. Bakiye, mod ve piyasa seçip başlat.</div>`; return; }
+  const u = esc(s.currency);
+  const bench = Object.entries(s.bench).map(([k, v]) => `${esc(k)} ${pct(v, 2)}`).join(" · ") || "-";
+  let h = `<div class="card"><div class="row" style="justify-content:space-between"><h2>${s.active ? "▶️" : "⏸"} ${esc(s.mode)}</h2>
+      <div class="row"><button class="ghost" data-sim="${s.active ? "durdur" : "devam"}">${s.active ? "Durdur" : "Devam et"}</button>
+      <button class="ghost" data-sim="sifirla">Sıfırla</button></div></div>
+    <p class="muted small">Piyasa: ${esc(s.market)} · başlangıç ${esc(s.started)} · aynı sürede ${bench}</p>
+    <div class="grid4" style="margin-top:10px">
+      <div class="stat"><div class="k">Bakiye</div><div class="v">${num(s.equity, 0)}${u}</div></div>
+      <div class="stat"><div class="k">Kâr / zarar</div><div class="v">${pct(s.ret_pct, 2)}</div></div>
+      <div class="stat"><div class="k">Nakit</div><div class="v">${num(s.cash, 0)}${u}</div></div>
+      <div class="stat"><div class="k">Kapanan işlem</div><div class="v">${s.n_trades} <span class="small muted">(${s.wins} kazanan)</span></div></div>
+    </div></div>`;
+  h += `<div class="card"><h3>📂 Açık pozisyonlar (${s.positions.length}/5)</h3><div class="table-wrap"><table><thead><tr><th>Sembol</th><th>Tür</th>
+    <th class="r">Giriş</th><th class="r">Fiyat</th><th class="r">K/Z</th><th class="r">Stop</th><th class="r">Gün</th></tr></thead><tbody>
+    ${s.positions.map((p) => `<tr><td><b>${esc(p.symbol)}</b></td><td>${esc(p.kind)}</td><td class="r">${num(p.entry)}</td><td class="r">${num(p.last)}</td>
+      <td class="r">${pct(p.ret_pct)}</td><td class="r">${num(p.stop)}</td><td class="r">${p.days}</td></tr>`).join("") || `<tr><td colspan="7" class="empty">Açık pozisyon yok.</td></tr>`}
+    </tbody></table></div><p class="muted small">Son tarama: ${esc(Object.entries(s.last_scan).map(([k, v]) => k + " " + v).join(" · ") || "ilk tarama birkaç dakika içinde")}</p></div>`;
+  h += `<div class="card"><h3>📜 Kapanan işlemler</h3><div class="table-wrap"><table><thead><tr><th>Sembol</th><th>Açılış</th><th>Kapanış</th>
+    <th class="r">Giriş</th><th class="r">Çıkış</th><th class="r">Sonuç</th><th>Neden</th></tr></thead><tbody>
+    ${s.trades.map((t) => `<tr><td><b>${esc(t.symbol)}</b></td><td>${esc(t.opened)}</td><td>${esc(t.closed)}</td><td class="r">${num(t.entry)}</td>
+      <td class="r">${num(t.exit)}</td><td class="r">${pct(t.ret * 100)} <span class="muted small">(${num(t.pnl, 0)}${u})</span></td><td>${esc(t.reason)}</td></tr>`).join("") || `<tr><td colspan="7" class="empty">Henüz yok.</td></tr>`}
+    </tbody></table></div></div>`;
+  out.innerHTML = h;
+  $$("[data-sim]").forEach((b) => b.addEventListener("click", () => busy(b, async () => {
+    if (b.dataset.sim === "sifirla" && !confirm("Simülasyon silinsin mi?")) return;
+    const r = await api("/api/sim", { method: "POST", body: { action: b.dataset.sim } }); toast(r.message); loadSim();
+  })));
+}
+$("#sim-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const f = e.target;
+  busy($("button[type=submit]", f), async () => {
+    const r = await api("/api/sim", { method: "POST", body: { action: "start", cash: f.cash.value, mode: f.mode.value, market: f.market.value } });
+    toast(r.message, 8000); loadSim();
+  });
+});
 
 /* ---------------- haberler ---------------- */
 const NEWS_CLS = { engelle: "bad", dikkat: "warn", notr: "", olumlu: "ok" };
@@ -444,7 +500,7 @@ async function runBacktest() {
   const bh = d.buy_hold[d.buy_hold.length - 1].value - 100;
   let h = `<div class="card"><h2>${esc(d.symbol)} · ${esc(d.from)} – ${esc(d.to)}</h2>
     <p class="muted small">Giriş sinyal günü kapanışında · çıkış iz süren stop · en fazla 60 gün · %0,2 komisyon dahil · al-ve-tut ${pct(bh)}</p>
-    <div class="legend" style="margin:8px 0"><span><i style="background:var(--ma50)"></i>Geri çekilme</span><span><i style="background:var(--up)"></i>Kırılım</span><span><i style="background:var(--muted)"></i>Al-ve-tut</span></div>
+    <div class="legend" style="margin:8px 0"><span><i style="background:var(--ma50)"></i>Geri çekilme</span><span><i style="background:var(--up)"></i>Kırılım</span><span><i style="background:var(--warn)"></i>Kısa vade</span><span><i style="background:var(--muted)"></i>Al-ve-tut</span></div>
     <div id="chart-bt" class="chart"></div><p class="muted small">100 birimin seyri (işlemler art arda yapılsaydı) · logaritmik ölçek.</p></div><div class="grid2">`;
   for (const s of d.strategies) {
     const t = s.stats;
@@ -469,7 +525,7 @@ async function runBacktest() {
   charts.push(btChart);
   const add = (data, color, w = 2) => { const s = chart.addLineSeries({ color, lineWidth: w, priceLineVisible: false }); s.setData(data); };
   add(d.buy_hold, css("--muted"), 1);
-  const cols = { geri: css("--ma50"), kirilim: css("--up") };
+  const cols = { geri: css("--ma50"), kirilim: css("--up"), kisa: css("--warn") };
   d.strategies.forEach((s) => s.equity.length > 1 && add(dedupe(s.equity), cols[s.kind]));
   chart.timeScale().fitContent();
 }
@@ -483,7 +539,7 @@ function route() {
     const s = h.slice(7);
     if (!CURRENT || CURRENT.symbol !== s.toUpperCase()) openAnalysis(s);
     else showTab("analiz");
-  } else if (["firsat", "analiz", "pozisyon", "alarm", "backtest"].includes(h)) showTab(h);
+  } else if (["firsat", "analiz", "pozisyon", "alarm", "backtest", "sim"].includes(h)) showTab(h);
 }
 window.addEventListener("hashchange", route);
 (function init() {

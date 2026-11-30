@@ -265,6 +265,13 @@ def report(data, market, symbol):
             squeeze = True
             out.append("⚡ Bollinger bantları son 6 ayın en dar seviyesinde (sıkışma)")
 
+    # ----- mum kalıpları -----
+    import patterns
+    found = patterns.detect(d1)
+    if found:
+        out += ["", "🕯️ Son mumda: " + ", ".join(found),
+                "   (3 yıllık BIST/kripto testinde mum kalıplarının tek başına belirgin avantajı çıkmadı; bilgi amaçlı)"]
+
     # ----- destek / direnç -----
     sup, res = strategy.levels(d1)
     if sup or res:

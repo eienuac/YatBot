@@ -4,6 +4,7 @@ import re
 import analysis
 import backtest
 import news
+import paper
 import positions
 import strategy
 from data import INTERVALS, CycleCache, display, fmt, unit
@@ -26,10 +27,15 @@ HELP = """📋 KOMUTLAR
 🔍 Tek hisse analizi (grafikli)
 /alim THYAO — geri çekilme kurulumu: 5 şart + teyit + piyasa filtresi + grafik türü
 /kirilim THYAO — kırılım: yükselen trendde 55 günlük zirve + hacim
+/kisa THYAO — kısa vade: 20 günlük zirve + hacim, birkaç gün - 2 hafta
 /check THYAO — tüm göstergeler, destek/direnç, grafik türü
 /backtest THYAO — iki stratejinin son ~4 yıllık sonucu
 /backtest THYAO rsi<30 fiyat>ma200 — kendi koşullarını test et
 /haber THYAO — son 7 günün haberlerini yapay zekâya yorumlat
+
+🧪 Simülasyon (sanal bakiye, otomatik al-sat)
+/sim baslat 50000 uzun hepsi — (bakiye · uzun/kisa · hepsi/bist/kripto)
+/sim durum · /sim gecmis · /sim durdur · /sim devam · /sim sifirla
 
 📂 Pozisyon takibi (iz süren stop)
 /pozisyon THYAO 330 — aldığını ekle, stop otomatik
@@ -318,6 +324,21 @@ def kirilim_report(data, text, store=None):
     return body, png, name
 
 
+def kisa_report(data, text, store=None):
+    market, symbol = _resolve(data, text)
+    d1 = data.candles(market, symbol, "1d", analysis.LOOKBACK)
+    b = strategy.evaluate_short(d1)
+    name, u = display(symbol), unit(market, symbol)
+    body = strategy.format_short(name, u, b, data.price(market, symbol))
+    body += news_section(store, market, symbol, "kısa vade sinyali " + ("VAR" if b.ok else "yok"))[0]
+    if market == "bist":
+        body += "\nℹ️ BIST verisi ~15 dk gecikmeli."
+    marks = {"Stop": b.stop} if b.ok else None
+    png = analysis.chart(d1, f"{name} · {'KISA VADE SİNYALİ' if b.ok else 'kısa vade: sinyal yok'}", marks=marks) \
+        if len(d1["c"]) >= 30 else None
+    return body, png, name
+
+
 def cmd_tara(store, data, args):
     targets = [_resolve(data, a) for a in args[:15]] if args else store.watchlist()
     if not targets:
@@ -428,3 +449,42 @@ def cmd_haber(store, data, args):
     except Exception as e:
         raise UserError(f"Haber analizi yapılamadı: {e}")
     return news.format_news(display(symbol), n) + f"\n\nYeniden analiz için: /haber {display(symbol)} yenile"
+
+
+# ---------------- /sim ----------------
+SIM_USAGE = ("Kullanım:\n/sim baslat 50000 uzun hepsi — bakiye · mod (uzun / kisa) · piyasa (hepsi / bist / kripto)\n"
+             "/sim durum · /sim gecmis · /sim durdur · /sim devam · /sim sifirla")
+
+
+def cmd_sim(store, data, args):
+    sub = args[0].lower() if args else "durum"
+    if sub == "baslat":
+        if paper.load(store) and paper.load(store)["active"]:
+            raise UserError("Zaten çalışan bir simülasyon var. Önce /sim sifirla yaz.")
+        cash = parse_number(args[1]) if len(args) > 1 else 50000.0
+        mode = args[2].lower() if len(args) > 2 else "uzun"
+        market = args[3].lower() if len(args) > 3 else "hepsi"
+        try:
+            s = paper.start(store, data, cash, mode, market)
+        except ValueError as e:
+            raise UserError(f"{e}\n{SIM_USAGE}")
+        u = paper.currency(s)
+        return (f"🧪 Simülasyon başladı: {cash:,.0f}{u} sanal bakiye\n{paper.MODES[mode]['label']} · piyasa: {market}\n\n"
+                "İlk tarama birkaç dakika içinde son kapanmış güne göre yapılır, sonra her gün mumlar kapanınca "
+                "(BIST ~18:30, kripto 03:00) tekrarlanır. Her alım-satım buraya bildirilir.\n"
+                "Stoplar her dakika kontrol edilir. Bot açık kalmalı.\nDurum: /sim durum")
+    if sub == "durum":
+        return paper.status_text(store, data)
+    if sub in ("gecmis", "geçmiş"):
+        return paper.history_text(store)
+    if sub in ("durdur", "devam"):
+        s = paper.load(store)
+        if not s:
+            raise UserError("Simülasyon yok. " + SIM_USAGE)
+        s["active"] = sub == "devam"
+        paper.save(store, s)
+        return "▶️ Simülasyon devam ediyor." if s["active"] else "⏸ Simülasyon durduruldu (pozisyonlar korunur, /sim devam)."
+    if sub in ("sifirla", "sıfırla"):
+        store.set(paper.KEY, None)
+        return "🗑 Simülasyon silindi. Yeniden: /sim baslat 50000 uzun hepsi"
+    raise UserError(SIM_USAGE)

@@ -35,6 +35,13 @@ BO_STOP_ATR = 2.0            # başlangıç stopu = kapanış - 2 ATR
 
 PARTIAL_R = 1.5              # kısmi kâr: fiyat giriş + 1.5 x risk'e gelince yarısını sat
 
+# ---- kısa vade modu: 20 günlük zirve + hacim, sıkı iz süren stop, en fazla 10 gün ----
+# 3 yıllık testte (BIST 77 hisse + 22 coin) iki piyasada ve iki dönemde de kârlı çıkan tek kısa vade yöntemi.
+SHORT_LOOKBACK = 20
+SHORT_VOL = 1.5
+SHORT_TRAIL_ATR = 1.5        # başlangıç stopu ve iz süren stop: 1.5 ATR
+SHORT_MAX_HOLD = 10
+
 REGIMES = {
     "yukselen": ("📈 Yükselen trend", "Testlerde işe yarayan: geri çekilme ve kırılım."),
     "yatay": ("↔️ Yatay piyasa", "Testlerde hiçbir alım stratejisi bu grafikte belirgin avantaj sağlamadı."),
@@ -61,6 +68,7 @@ class Prepared:
         h, l, cl, v = c["h"], c["l"], c["c"], c["v"]
         self.adx, self.pdi, self.mdi = adx_series(h, l, cl)
         self.hh = prev_max_series(h, BO_LOOKBACK)
+        self.hh20 = prev_max_series(h, SHORT_LOOKBACK)
         self.ma50, self.ma200 = sma_series(cl, 50), sma_series(cl, 200)
         self.rsi = rsi_series(cl)
         self.atr = atr_series(h, l, cl)
@@ -123,6 +131,7 @@ class Setup:
     rr: float | None = None
     regime: str | None = None
     market: tuple | None = None   # (uygun mu, açıklama) - piyasa filtresi
+    short: object = None          # kısa vade sinyali (Breakout), taramada doldurulur
 
 
 LABELS = {
@@ -270,6 +279,47 @@ def breakout_at(P: Prepared, i: int) -> Breakout:
     ]
     ok = all(x.ok for x in checks)
     return Breakout(ok, price, price - BO_STOP_ATR * atr, checks, reg)
+
+
+def short_at(P: Prepared, i: int) -> Breakout:
+    """Kısa vade: fiyat MA200 üstünde, son 20 günün zirvesi yüksek hacimle aşıldı."""
+    c, price = P.c, P.c["c"][i]
+    ma200, hh, va, atr = P.ma200[i], P.hh20[i], P.vavg[i - 1] if i > 0 else None, P.atr[i]
+    if None in (ma200, hh, atr) or not va:
+        return Breakout(False, price, None, [], regime_at(P, i))
+    checks = [
+        Check("Uzun vadeli trend yukarı", price > ma200, f"Fiyat {fmt(price)} · MA200 {fmt(ma200)}", True),
+        Check(f"Son {SHORT_LOOKBACK} günün zirvesi aşıldı", price > hh,
+              f"Zirve {fmt(hh)} · kapanış {fmt(price)} (%{(price / hh - 1) * 100:+.1f})", True),
+        Check(f"Hacim ortalamanın ≥{SHORT_VOL:g} katı", c["v"][i] >= SHORT_VOL * va,
+              f"Hacim ortalamanın {c['v'][i] / va:.1f} katı", True),
+    ]
+    ok = all(x.ok for x in checks)
+    return Breakout(ok, price, price - SHORT_TRAIL_ATR * atr, checks, regime_at(P, i))
+
+
+def evaluate_short(c) -> Breakout:
+    if len(c["c"]) <= WARMUP:
+        return Breakout(False, c["c"][-1] if c["c"] else 0.0, None, [], None)
+    return short_at(Prepared(c), len(c["c"]) - 1)
+
+
+def format_short(name, u, b: Breakout, live_price=None) -> str:
+    out = [f"⚡ {name} · kısa vade analizi (günlük, birkaç gün - 2 hafta)", "", regime_line(b.regime), ""]
+    if not b.checks:
+        return "\n".join(out + ["❔ Yeterli veri yok."])
+    out.append("✅ KISA VADE SİNYALİ VAR (kurallara göre)" if b.ok else "❌ Kısa vade sinyali yok")
+    out += [""] + [f"{'✅' if x.ok else '❌'} {x.name}\n     {x.detail}" for x in b.checks]
+    if b.ok and b.stop:
+        out += ["", "📐 Kurallara göre plan",
+                f"Başlangıç stopu: {fmt(b.stop)}{u} (%{(b.stop / b.price - 1) * 100:+.1f}, kapanış − {SHORT_TRAIL_ATR:g} ATR)",
+                f"Çıkış: iz süren stop {SHORT_TRAIL_ATR:g} ATR · en fazla {SHORT_MAX_HOLD} işlem günü",
+                "Aldıysan /pozisyon ile ekleyebilirsin (uzun vade stop kuralını kullanır)."]
+    out += ["", f"➡️ Fiyat: {fmt(live_price or b.price)}{u}",
+            "ℹ️ 3 yıllık testte (BIST + kripto) kazanma ~%40, kazançlar kayıplardan büyük. "
+            "Kazanma oranı düşük: arka arkaya stoplar normal.",
+            "⚠️ Kural tabanlı bir kontrol listesidir, yatırım tavsiyesi değildir."]
+    return "\n".join(out)
 
 
 def evaluate_breakout(c, bench=None) -> Breakout:

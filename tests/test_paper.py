@@ -1,0 +1,109 @@
+from datetime import datetime
+
+import pytest
+
+import paper
+from positions import TZ
+from storage import Store
+
+DAY = 86400
+
+
+class Fake:
+    """Sembol başına günlük mumları ve anlık fiyatları elle kontrol edilen veri."""
+    def __init__(self, start=datetime(2026, 1, 5, 10, tzinfo=TZ).timestamp()):
+        self.c, self.px, self.t0 = {}, {}, start
+
+    def series(self, sym, closes):
+        t = [self.t0 + k * DAY for k in range(len(closes))]
+        self.c[sym] = {"t": t, "o": list(closes), "h": [x * 1.01 for x in closes],
+                       "l": [x * 0.99 for x in closes], "c": list(closes), "v": [1.0] * len(closes)}
+        self.px[sym] = closes[-1]
+
+    def candles(self, m, s, i, n):
+        return {k: v[-n:] for k, v in self.c[s].items()}
+
+    def price(self, m, s):
+        return self.px[s]
+
+
+@pytest.fixture
+def setup(tmp_path):
+    store, d = Store(str(tmp_path / "s.db")), Fake()
+    d.series("XU100.IS", [1000.0] * 30)
+    d.series("BTCUSDT", [50000.0] * 30)
+    d.series("AAA.IS", [100.0] * 30)
+    d.px["USDTRY=X"] = 40.0
+    return store, d
+
+
+def now_after(d, sym="XU100.IS", days=1):
+    return d.c[sym]["t"][-1] + days * DAY
+
+
+def cand(sym="AAA.IS", stop=95.0, market="bist", kind="kirilim"):
+    return lambda data, m, mode, now, store: [{"market": market, "symbol": sym, "kind": kind, "stop": stop,
+                                               "risk": 0.05, "day": ""}] if m == market else []
+
+
+def test_buy_then_stop(setup):
+    store, d = setup
+    paper.start(store, d, 50000, "uzun", "bist", now=0)
+    msgs = paper.tick(store, d, now=now_after(d), scan_fn=cand())
+    s = paper.load(store)
+    assert len(msgs) == 1 and "SİM AL" in msgs[0] and "AAA.IS" in s["positions"]
+    p = s["positions"]["AAA.IS"]
+    assert abs(p["qty"] * 100 - 10000) < 1                       # min(bakiye/5, %1 risk / %5 stop)
+    assert abs(paper.equity(s) - (50000 - 10000 * 0.001)) < 1      # sadece alış komisyonu
+    assert paper.tick(store, d, now=now_after(d) + 60, scan_fn=cand()) == []   # aynı gün tekrar taramaz
+    d.px["AAA.IS"] = 94.0
+    msgs = paper.tick(store, d, now=now_after(d) + 120, scan_fn=cand())
+    s = paper.load(store)
+    assert "SİM SAT" in msgs[0] and not s["positions"] and len(s["trades"]) == 1
+    assert -0.065 < s["trades"][0]["ret"] < -0.059
+    assert "Kapanan işlem: 1" in paper.status_text(store, d) and "AAA" in paper.history_text(store)
+
+
+def test_trailing_and_hold_expiry(setup):
+    store, d = setup
+    paper.start(store, d, 50000, "kisa", "bist", now=0)
+    paper.tick(store, d, now=now_after(d), scan_fn=cand(kind="kisa"))
+    s = paper.load(store); s["positions"]["AAA.IS"]["last_day"] = "2026-02-03"; paper.save(store, s)
+    closes = [100.0] * 30 + [100 + 2 * k for k in range(1, 13)]          # 12 yeni yükselen gün
+    d.series("AAA.IS", closes)
+    d.series("XU100.IS", [1000.0] * 42)
+    s = paper.load(store); s["last_heavy"] = 0; paper.save(store, s)
+    msgs = paper.tick(store, d, now=now_after(d), scan_fn=lambda *a: [])
+    s = paper.load(store)
+    t = s["trades"][-1]
+    assert "10 gün doldu" in t["reason"] and t["ret"] > 0.15 and not s["positions"]
+    assert any("SİM SAT" in m for m in msgs)
+
+
+def test_crypto_in_tl_account_uses_fx(setup):
+    store, d = setup
+    d.series("BTCUSDT", [50000.0] * 30)
+    paper.start(store, d, 100000, "uzun", "hepsi", now=0)
+    msgs = paper.tick(store, d, now=now_after(d), scan_fn=cand("ETHUSDT", 1900.0, "crypto"))
+    assert msgs == []                                                  # ETH fiyatı yok → alınmaz
+    d.px["ETHUSDT"] = 2000.0
+    s = paper.load(store); s["last_scan"] = {}; s["last_heavy"] = 0; paper.save(store, s)
+    paper.tick(store, d, now=now_after(d), scan_fn=cand("ETHUSDT", 1900.0, "crypto"))
+    s = paper.load(store)
+    p = s["positions"]["ETHUSDT"]
+    assert abs(p["qty"] * 2000 * 40 - 20000) < 5                       # TL tutar = adet × $ × kur
+    assert abs(paper.equity(s) - 100000) < 30
+
+
+def test_validation_and_commands(setup):
+    from commands import UserError, cmd_sim
+    store, d = setup
+    with pytest.raises(ValueError):
+        paper.start(store, d, 50000, "gunluk", "bist")
+    assert "Simülasyon yok" in cmd_sim(store, d, ["durum"])
+    assert "başladı" in cmd_sim(store, d, ["baslat", "50000", "kisa", "bist"])
+    with pytest.raises(UserError):
+        cmd_sim(store, d, ["baslat", "1000"])                          # zaten çalışıyor
+    assert "durduruldu" in cmd_sim(store, d, ["durdur"])
+    assert paper.tick(store, d, now=now_after(d), scan_fn=cand()) == []   # durdurulmuşken işlem yok
+    assert "silindi" in cmd_sim(store, d, ["sifirla"]) and paper.load(store) is None

@@ -20,6 +20,7 @@
       <button data-tab="pozisyon">📂 Pozisyonlar</button>
       <button data-tab="alarm">🔔 Alarmlar</button>
       <button data-tab="backtest">🧪 Backtest</button>
+      <button data-tab="sim">🎮 Simülasyon</button>
     </nav>
   </div>
 </header>
@@ -106,6 +107,7 @@
         <div class="card" id="an-setup"></div>
         <div class="card" id="an-breakout"></div>
       </div>
+      <div class="card" id="an-short"></div>
       <div class="card" id="an-news"></div>
       <div class="card"><details><summary>Tüm göstergeler (/check raporu)</summary><pre class="report" id="an-report"></pre></details></div>
     </div>
@@ -167,6 +169,17 @@
       <button class="primary" type="submit">Test et</button>
     </form>
     <div id="bt-out"></div>
+  </section>
+  <!-- ================= SİMÜLASYON ================= -->
+  <section class="tab hidden" id="tab-sim">
+    <form class="card row" id="sim-form">
+      <input class="grow" name="cash" value="50000" inputmode="decimal" aria-label="Başlangıç bakiyesi">
+      <select name="mode" aria-label="Mod"><option value="uzun">Uzun/orta vade</option><option value="kisa">Kısa vade</option></select>
+      <select name="market" aria-label="Piyasa"><option value="hepsi">BIST + Kripto</option><option value="bist">BIST</option><option value="kripto">Kripto</option></select>
+      <button class="primary" type="submit">Simülasyonu başlat</button>
+    </form>
+    <div class="banner warn small">Sanal bakiyeyle otomatik al-sat: gerçek emir gönderilmez. Bot (baslat.bat) açık kaldığı sürece her gün mumlar kapanınca tarar, sinyal verenleri alır, stoplarda satar. Her işlem Telegram'a da bildirilir.</div>
+    <div id="sim-out"></div>
   </section>
 </main>
 <div id="toast" class="hidden"></div>

@@ -21,6 +21,9 @@ def _date(ts):
 
 
 def simulate(c, exit_mode="iz", bench=None, max_hold=None, kind="geri", market_filter=False):
+    trail = strategy.SHORT_TRAIL_ATR if kind == "kisa" else strategy.TRAIL_ATR
+    if kind == "kisa":
+        max_hold = max_hold or strategy.SHORT_MAX_HOLD
     """Strateji işlemleri listesi.
     kind 'geri': /alim geri çekilme kurulumu · 'kirilim': yükselen trendde 55 günlük zirve kırılımı.
     exit_mode 'iz': iz süren stop (en yüksek kapanış - TRAIL_ATR*ATR), hedef yok.
@@ -30,8 +33,8 @@ def simulate(c, exit_mode="iz", bench=None, max_hold=None, kind="geri", market_f
     max_hold = max_hold or (strategy.MAX_HOLD if exit_mode == "iz" else 40)
     trades, i, n = [], WARMUP, len(cl)
     while i < n - 1:
-        if kind == "kirilim":
-            st = strategy.breakout_at(P, i)
+        if kind in ("kirilim", "kisa"):
+            st = strategy.breakout_at(P, i) if kind == "kirilim" else strategy.short_at(P, i)
             ok, stop0, tgt0 = st.ok, st.stop, None
         else:
             st = setup_at(P, i)
@@ -53,7 +56,7 @@ def simulate(c, exit_mode="iz", bench=None, max_hold=None, kind="geri", market_f
                 break
             if exit_mode == "iz" and P.atr[j] is not None:  # gün sonu güncelleme, ertesi gün geçerli
                 hi_close = max(hi_close, cl[j])
-                stop = max(stop, hi_close - strategy.TRAIL_ATR * P.atr[j])
+                stop = max(stop, hi_close - trail * P.atr[j])
         if exit_price is None:
             exit_price = cl[j]
             reason = "açık" if j == n - 1 and j - i < max_hold else "süre"
@@ -126,7 +129,11 @@ def strategy_report(name, c, bench=None, market_filter=False) -> str:
                        compare=compare)
     out += sec + [""]
     sec, n2 = _section("🚀 Kırılım (/kirilim, sadece yükselen trend)", simulate(c, "iz", bench, kind="kirilim"))
+    out += sec + [""]
+    sec, n3 = _section(f"⚡ Kısa vade (/kisa: 20g zirve + hacim, {strategy.SHORT_TRAIL_ATR:g} ATR stop, "
+                       f"en fazla {strategy.SHORT_MAX_HOLD} gün)", simulate(c, "iz", bench, kind="kisa"))
     out += sec
+    n2 += n3
     out += _caveats(n1 + n2)
     return "\n".join(out)
 

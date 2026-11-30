@@ -66,7 +66,7 @@ def test_alerts_and_watchlist(client):
 
 def test_backtest(client):
     r = client.get("/api/backtest?q=BTC").json()
-    assert r["symbol"] == "BTC" and len(r["strategies"]) == 2 and r["buy_hold"][0]["value"] == 100
+    assert r["symbol"] == "BTC" and len(r["strategies"]) == 3 and r["buy_hold"][0]["value"] == 100
     times = [p["time"] for p in r["buy_hold"]]
     assert times == sorted(times)
     r = client.get("/api/backtest?q=BTC&conds=rsi<40").json()
@@ -96,3 +96,19 @@ def test_password(client, monkeypatch):
     assert r.status_code == 303 and "yb" in r.cookies
     client.cookies.set("yb", r.cookies["yb"])
     assert client.get("/api/positions").status_code == 200
+
+
+def test_sim_api(client):
+    assert client.get("/api/sim").json() == {"exists": False}
+    r = client.post("/api/sim", json={"action": "start", "cash": "50000", "mode": "kisa", "market": "bist"})
+    assert r.status_code == 200 and "başladı" in r.json()["message"]
+    s = client.get("/api/sim").json()
+    assert s["exists"] and s["equity"] == 50000 and s["positions"] == []
+    assert client.post("/api/sim", json={"action": "start"}).status_code == 400      # zaten çalışıyor
+    assert client.post("/api/sim", json={"action": "sifirla"}).status_code == 200
+    assert client.get("/api/sim").json() == {"exists": False}
+
+
+def test_analyze_has_short(client):
+    r = client.get("/api/analyze?q=THYAO").json()
+    assert "short" in r and isinstance(r["short"]["checks"], list)

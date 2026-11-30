@@ -78,10 +78,22 @@ Telegram'da `/` yazınca komut menüsü açılır.
 |---|---|
 | `/alim THYAO` | Geri çekilme kurulumu: 5 şart + teyit + piyasa filtresi + grafik türü + destek/direnç |
 | `/kirilim THYAO` | Kırılım: yükselen trendde 55 günlük zirve yüksek hacimle aşıldı mı |
+| `/kisa THYAO` | Kısa vade (birkaç gün - 2 hafta): 20 günlük zirve + hacim, 1.5 ATR iz stop, en fazla 10 gün |
 | `/check THYAO` (`/analiz`) | Tüm göstergeler, destek/direnç, grafik türü (en fazla 3 sembol) |
 | `/backtest THYAO` | İki stratejinin son ~4 yıllık sonucu (BIST'te piyasa filtreli) |
 | `/backtest THYAO rsi<30 fiyat>ma200` | Kendi koşulların geçmişte oluştuğunda sonrasında ne oldu |
 | `/haber THYAO` · `/haber THYAO yenile` | Son 7 günün haberlerini yapay zekâya yorumlat (API anahtarı gerekir) |
+
+### 🧪 Simülasyon (sanal bakiye, otomatik al-sat)
+| Komut | Açıklama |
+|---|---|
+| `/sim baslat 50000 uzun hepsi` | Sanal bakiye · mod `uzun`/`kisa` · piyasa `hepsi`/`bist`/`kripto` |
+| `/sim durum` · `/sim gecmis` | Bakiye, kâr/zarar, açık pozisyonlar, BIST 100/BTC kıyası · kapanan işlemler |
+| `/sim durdur` · `/sim devam` · `/sim sifirla` | Duraklat / sürdür / sil |
+
+Bot her gün mumlar kapanınca (BIST ~18:30, kripto 03:00) tarar, sinyal verenleri güncel fiyattan **sanal** alır
+(risk %1, en fazla 1/5, en fazla 5 pozisyon, %0.1 komisyon), stopları her dakika kontrol eder, iz süren stopu her gün
+yükseltir. Her alım-satım Telegram'a bildirilir; web'de "🎮 Simülasyon" sekmesi. Gerçek emir gönderilmez.
 
 ### 📂 Pozisyon takibi
 | Komut | Açıklama |
@@ -161,6 +173,15 @@ gelince yarısını sat. `/pozisyon` bunların hepsini senin için hesaplar.
 Destek/direnç: son ~1 yılın salınım tepe/dipleri bulunur, birbirine yakın olanlar birleştirilir;
 "temas" sayısı o seviyeden kaç kez dönüldüğünü gösterir.
 
+## Mum kalıpları ve kısa vade testi (BIST 77 hisse 2023-26 + 22 coin 2024-26)
+
+- **Mum kalıpları** (yutan boğa, çekiç, delen mum, sabah yıldızı, üç beyaz asker, boğa harami, iç mum ve NR7
+  kırılımı, ikili dip) rastgele günle karşılaştırıldı: 54 testin (9 kalıp × 3 bağlam × 2 piyasa) hiçbirinde iki
+  piyasada da tutarlı avantaj çıkmadı. Bu yüzden alım sinyali olarak kullanılmıyor; `/check`'te bilgi olarak gösterilir.
+- **Kısa vade:** RSI(2), IBS ve "3 gün düşüş" gibi ortalamaya dönüş yöntemleri komisyon sonrası BIST'te zarar ettirdi.
+  **20 günlük zirve + 1.5x hacim, 1.5 ATR iz stop, en fazla 10 gün** iki piyasada ve iki dönemde de kârlı:
+  BIST 766 işlem, kazanma %42, ort. %+1.04 (t=3.6); 50.000₺ portföy yıllık ~%+24, BIST 100 ~%+11.
+
 ## Hisse bazında analiz (77 hisse, 2016-2026)
 
 - Bot 77 hissenin 75'inde ortalamada kârlı işlem yaptı ama **hangi hissede iyi çalıştığı kalıcı değil**:
@@ -213,6 +234,8 @@ ortamında risksiz getiri de iyi bir kıyas noktasıdır.
 | `strategy.py` | Geri çekilme ve kırılım kuralları, piyasa filtresi, grafik türü, destek/direnç |
 | `scanner.py` | `/firsat` taraması (taranan BIST listesi `BIST_UNIVERSE`) |
 | `positions.py` | Pozisyon takibi, iz süren stop, kısmi kâr, pozisyon haber kontrolü |
+| `patterns.py` | Mum kalıpları ve formasyonlar (standart tanımlar) |
+| `paper.py` | Simülasyon (sanal bakiyeyle otomatik al-sat) |
 | `news.py` | Haber çekme (Google Haberler) ve yapay zekâ analizi (Claude) |
 | `backtest.py` | Geçmiş veride test |
 | `analysis.py` | `/check` raporu, grafik çizimi, `/kosul` koşulları |
