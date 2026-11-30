@@ -226,3 +226,9 @@ body.login { display: grid; place-items: center; min-height: 100vh; padding: 16p
 .mom-bar { display: flex; gap: 4px; margin: 6px 0 10px; }
 .mom-bar i { flex: 1; height: 8px; border-radius: 4px; background: var(--surface-3); }
 .mom-bar i.on { background: var(--up); }
+
+/* grafikte destek/direnç etiketi (fare çizgiye gelince) */
+#chart-main { position: relative; }
+.lvl-tip { position: absolute; z-index: 5; pointer-events: none; font-size: 11px; padding: 2px 7px; border-radius: 6px;
+  background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--text); white-space: nowrap; }
+.lvl-tip i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }

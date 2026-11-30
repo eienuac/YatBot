@@ -241,10 +241,28 @@ function drawCharts(d) {
   vol.setData(d.volume.map((v) => ({ time: v.time, value: v.value, color: (v.up ? up : down) + "66" })));
   const narrow = $("#chart-main").clientWidth < 640;  // telefonda etiketler üst üste binmesin
   const pl = (price, color, title, style = 2) => price && candles.createPriceLine({ price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title: narrow ? "" : title });
-  d.levels.support.forEach((l) => pl(l.price, up, `destek (${l.touches})`));
-  d.levels.resistance.forEach((l) => pl(l.price, down, `direnç (${l.touches})`));
+  // destek/direnç: sadece çizgi (renk yeterli); fare çizginin üstüne gelince küçük etiket
+  const levels = [...d.levels.support.map((l) => ({ ...l, kind: "Destek", color: up })),
+                  ...d.levels.resistance.map((l) => ({ ...l, kind: "Direnç", color: down }))];
+  levels.forEach((l) => candles.createPriceLine({ price: l.price, color: l.color, lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: "" }));
   if (["uygun", "teyit", "piyasa"].includes(d.setup.verdict)) pl(d.setup.stop, css("--warn"), "stop", 0);
   if (d.breakout.ok) pl(d.breakout.stop, css("--warn"), "kırılım stopu", 0);
+  const box = $("#chart-main");
+  let tip = $(".lvl-tip", box);
+  if (!tip) { tip = document.createElement("div"); tip.className = "lvl-tip hidden"; box.appendChild(tip); }
+  main.subscribeCrosshairMove((p) => {
+    if (!p.point || !levels.length) { tip.classList.add("hidden"); return; }
+    let best = null;
+    levels.forEach((l) => {
+      const y = candles.priceToCoordinate(l.price);
+      if (y != null && Math.abs(y - p.point.y) <= 6 && (!best || Math.abs(y - p.point.y) < best.dy)) best = { ...l, y, dy: Math.abs(y - p.point.y) };
+    });
+    if (!best) { tip.classList.add("hidden"); return; }
+    tip.innerHTML = `<i style="background:${best.color}"></i>${best.kind} ${num(best.price)} · ${best.touches} temas · ${pct((best.price / d.price - 1) * 100)}`;
+    tip.style.top = `${Math.max(0, best.y - 26)}px`;
+    tip.style.left = `${Math.min(p.point.x + 12, box.clientWidth - 220)}px`;
+    tip.classList.remove("hidden");
+  });
 
   const rsi = mk("#chart-rsi");
   const rs = rsi.addLineSeries({ color: css("--ma200"), lineWidth: 1.5, priceLineVisible: false });
