@@ -11,6 +11,46 @@ QUOTES = ("USDT", "TRY", "USDC", "FDUSD", "BTC", "ETH")
 INTERVALS = ("5m", "15m", "1h", "4h", "1d")
 # yfinance'ın her mum aralığı için izin verdiği geçmiş
 YAHOO_PERIOD = {"5m": "5d", "15m": "30d", "1h": "60d", "1d": "2y"}
+YAHOO_HOSTS = ["https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"]
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+              "Chrome/124.0 Safari/537.36")
+_yahoo_session = requests.Session()
+_yahoo_session.headers["User-Agent"] = BROWSER_UA
+
+
+def _period_seconds(period: str) -> int:
+    n = int("".join(ch for ch in period if ch.isdigit()) or 1)
+    unit = period.lstrip("0123456789")
+    return n * {"d": 86400, "mo": 31 * 86400, "y": 366 * 86400}.get(unit, 86400)
+
+
+def yahoo_chart(symbol: str, interval: str = "1d", period: str = "2y") -> dict:
+    """Yahoo grafik servisine doğrudan istek (yfinance olmadan). yfinance bozulduğunda yedek yol.
+    {'t','o','h','l','c','v'} döner; veri yoksa boş listeler."""
+    end = int(time.time())
+    params = {"interval": interval, "period1": end - _period_seconds(period), "period2": end,
+              "includePrePost": "false", "events": "div,splits"}
+    err = None
+    for host in YAHOO_HOSTS:
+        try:
+            r = _yahoo_session.get(f"{host}/v8/finance/chart/{symbol}", params=params, timeout=15)
+            r.raise_for_status()
+            res = (r.json().get("chart") or {}).get("result") or []
+            if not res or not res[0].get("timestamp"):
+                return empty_candles()
+            q = res[0]["indicators"]["quote"][0]
+            c = empty_candles()
+            for k, t in enumerate(res[0]["timestamp"]):
+                if q["close"][k] is None or q["open"][k] is None:
+                    continue
+                c["t"].append(float(t))
+                for key, src in (("o", "open"), ("h", "high"), ("l", "low"), ("c", "close")):
+                    c[key].append(float(q[src][k]))
+                c["v"].append(float(q["volume"][k] or 0))
+            return c
+        except Exception as e:  # diğer sunucuyu dene
+            err = e
+    raise ConnectionError(f"Yahoo'ya ulaşılamadı ({symbol}): {err}")
 
 
 class MarketData:
@@ -39,20 +79,31 @@ class MarketData:
     # ---------- Yahoo ----------
     @staticmethod
     def _yahoo_candles(symbol, interval, period=None):
-        import yfinance as yf
-        if interval == "4h":  # Yahoo'da 4 saatlik mum yok, 1 saatlikten üret
-            df = yf.Ticker(symbol).history(period="180d", interval="1h")
+        """Önce yfinance; boş/bozuk dönerse Yahoo grafik servisine doğrudan istek."""
+        c = None
+        try:
+            import yfinance as yf
+            if interval == "4h":  # Yahoo'da 4 saatlik mum yok, 1 saatlikten üret
+                df = yf.Ticker(symbol).history(period="180d", interval="1h")
+                if not df.empty:
+                    df = df.resample("4h").agg({"Open": "first", "High": "max", "Low": "min",
+                                                "Close": "last", "Volume": "sum"})
+            else:
+                df = yf.Ticker(symbol).history(period=period or YAHOO_PERIOD[interval], interval=interval)
+            df = df.dropna(subset=["Close"]) if not df.empty else df
             if not df.empty:
-                df = df.resample("4h").agg({"Open": "first", "High": "max", "Low": "min",
-                                            "Close": "last", "Volume": "sum"})
-        else:
-            df = yf.Ticker(symbol).history(period=period or YAHOO_PERIOD[interval], interval=interval)
-        if df.empty:
-            return empty_candles()
-        df = df.dropna(subset=["Close"])
-        c = {"t": [ts.timestamp() for ts in df.index], "o": df["Open"].tolist(),
-             "h": df["High"].tolist(), "l": df["Low"].tolist(),
-             "c": df["Close"].tolist(), "v": df["Volume"].tolist()}
+                c = {"t": [ts.timestamp() for ts in df.index], "o": df["Open"].tolist(),
+                     "h": df["High"].tolist(), "l": df["Low"].tolist(),
+                     "c": df["Close"].tolist(), "v": df["Volume"].tolist()}
+        except Exception as e:
+            log.info("yfinance %s başarısız (%s), doğrudan Yahoo deneniyor", symbol, e)
+        if c is None:
+            if interval == "4h":
+                c = _to_4h(yahoo_chart(symbol, "1h", "180d"))
+            else:
+                c = yahoo_chart(symbol, interval, period or YAHOO_PERIOD[interval])
+            if not c["c"]:
+                return empty_candles()
         return adjust_splits(c) if symbol.endswith(".IS") and not symbol.startswith("XU") else c
 
     # ---------- ortak arayüz ----------
@@ -131,6 +182,19 @@ def adjust_splits(c: dict, threshold=SPLIT_THRESHOLD) -> dict:
                     c[k][j] *= r
                 c["v"][j] /= r
     return c
+
+
+def _to_4h(c: dict) -> dict:
+    out = empty_candles()
+    for k, t in enumerate(c["t"]):
+        b = t - t % (4 * 3600)
+        if out["t"] and out["t"][-1] == b:
+            out["h"][-1] = max(out["h"][-1], c["h"][k]); out["l"][-1] = min(out["l"][-1], c["l"][k])
+            out["c"][-1] = c["c"][k]; out["v"][-1] += c["v"][k]
+        else:
+            for key in "tohlcv":
+                out[key].append(b if key == "t" else c[key][k])
+    return out
 
 
 def empty_candles():

@@ -282,6 +282,7 @@ Claude Code için `yatbot` skill'i (`.claude/skills/yatbot/`) araştırma kurall
 | `indicators.py` | RSI, MA/EMA, MACD, Bollinger, Stochastic, ADX, ATR, pivotlar |
 | `data.py` | Binance ve Yahoo Finance veri kaynakları |
 | `storage.py` | SQLite (alarmlar, pozisyonlar, ayarlar) |
+| `teshis.bat` / `teshis.py` | Bağlantı teşhisi: Yahoo, Binance, Telegram erişimi ve `.env` biçimi (gizli bilgi yazdırmaz) |
 | `research/` | Makine öğrenimi, gösterge çifti ve formasyon araştırması (botun çalışması için gerekmez) |
 | `.claude/skills/yatbot/` | Claude Code skill'i: araştırma protokolü, bulgular, bota ekleme haritası |
 

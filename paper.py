@@ -179,6 +179,8 @@ def scan_market(data, market, mode, now, store=None):
 
 def _closed_day(data, market, now):
     c = data.candles(market, BENCH[market], "1d", 10)
+    if not c["c"]:
+        raise LookupError(f"{BENCH[market]} verisi gelmedi (Yahoo/Binance erişimi?)")
     k = pz.last_closed_index(market, c, now)
     return pz.day_of(c["t"][k])
 

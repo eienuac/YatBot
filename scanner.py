@@ -47,22 +47,42 @@ def crypto_universe(data, n=CRYPTO_TOP_N):
 def bist_batch(symbols):
     """BIST günlük mumlarını tek istekte indirir: {sembol: mum verisi}."""
     import yfinance as yf
+    from data import yahoo_chart
     tickers = [s if s.endswith(".IS") else s + ".IS" for s in symbols]
-    df = yf.download(tickers, period="2y", interval="1d", group_by="ticker",
-                     progress=False, threads=True, auto_adjust=True)
+    try:
+        df = yf.download(tickers, period="2y", interval="1d", group_by="ticker",
+                         progress=False, threads=True, auto_adjust=True)
+    except Exception as e:
+        log.warning("Toplu BIST indirmesi başarısız: %s", e)
+        df = None
     out = {}
+    missing = []
     for t in tickers:
         try:
             sub = df[t].dropna(subset=["Close"])
-        except KeyError:
+        except (KeyError, TypeError):
+            missing.append(t)
             continue
         if sub.empty:
+            missing.append(t)
             continue
         sub = sub.tail(LOOKBACK)
         c = {"t": [ts.timestamp() for ts in sub.index], "o": sub["Open"].tolist(),
              "h": sub["High"].tolist(), "l": sub["Low"].tolist(),
              "c": sub["Close"].tolist(), "v": sub["Volume"].tolist()}
         out[t] = c if t.startswith("XU") else adjust_splits(c)
+    if missing:  # yfinance'ın veremediklerini Yahoo grafik servisinden tek tek dene
+        def one(t):
+            try:
+                return t, yahoo_chart(t, "1d", "2y")
+            except Exception:
+                return t, None
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            for t, c in ex.map(one, missing):
+                if c and c["c"]:
+                    c = {k: v[-LOOKBACK:] for k, v in c.items()}
+                    out[t] = c if t.startswith("XU") else adjust_splits(c)
+        log.info("BIST: %d sembol yedek yoldan alındı", sum(t in out for t in missing))
     return out
 
 
