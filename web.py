@@ -148,6 +148,7 @@ def _scan_row(m, s, st, bo):
         "breakout": bo.ok, "bo_stop_pct": _pct(bo.stop, bo.price) if bo.ok else None,
         "short": bool(st.short and st.short.ok),
         "short_stop_pct": _pct(st.short.stop, st.short.price) if st.short and st.short.ok else None,
+        "mom": st.mom.score if st.mom is not None else None,
     }
 
 
@@ -201,6 +202,7 @@ def api_analyze(q: str):
         "breakout": {"ok": bo.ok, "stop": bo.stop, "checks": _checks(bo.checks), "warn": bo.warn},
         "short": {"ok": sh.ok, "stop": sh.stop, "checks": _checks(sh.checks), "warn": sh.warn},
         "levels": {"support": sup, "resistance": res},
+        "momentum": _mom_json(st.mom or bo.mom, market),
         "report": report,
         "candles": [{"time": a, "open": o, "high": h, "low": l, "close": x}
                     for a, o, h, l, x in zip(t, d1["o"], d1["h"], d1["l"], cl)],
@@ -213,6 +215,13 @@ def api_analyze(q: str):
         "news": _news_json(news.cached(store, symbol)),
         "news_enabled": news.enabled(),
     }
+
+
+def _mom_json(m, market):
+    if m is None:
+        return None
+    return {"score": m.score, "min": strategy.MOM_MIN, "checks": _checks(m.checks), "table": strategy.MOM_TABLE,
+            "warn": market == "bist"}
 
 
 def _news_json(n):

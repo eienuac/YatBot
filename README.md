@@ -145,6 +145,14 @@ Grafik yükselen trendde · kapanış son 55 günün en yüksek fiyatının üst
 ortalamanın ≥1.5 katı. Başlangıç stopu = kapanış − 2 ATR. Sadece yükselen trendde kullanılır;
 testte yatay/karışık grafiklerde zarar ettirdi.
 
+### 📈 Momentum skoru (tüm analizlerde ve taramada)
+8 koşul, her biri 1 puan: MA200 yükseliyor · son 20 günde %10+ yükseliş · yeşil mum · ADX > 25 · +DI > −DI ·
+MACD histogramı pozitif · son 3 ayda endeksten güçlü · 52 haftalık zirveye %5'ten yakın.
+10 yıllık BIST testinde skor yükseldikçe sonraki 2 hafta / 1 ay getirisi düzenli arttı (2022-26: skor 0 → %+0.9,
+4 → %+2.1, 6 → %+3.1, 8 → %+4.5; sıradan gün %+2.3). Makine öğrenimi modelleri bu basit skoru geçemedi.
+`/firsat` listeleri skora göre sıralanır (`M6/8`). BIST'te sinyal varken skor 4'ün altındaysa **⚠️ momentum zayıf**
+uyarısı çıkar: portföy testinde bu sinyalleri elemek kazanma oranını artırdı, düşüşleri azalttı. Kriptoda sadece bilgi.
+
 ### 📰 Haber analizi (ücretsiz anahtar kelime veya yapay zekâ)
 Google Haberler'den son 7 günün başlıkları çekilir (KAP açıklamaları da haber sitelerinden gelir).
 **Varsayılan (ücretsiz, API gerekmez):** Türkçe anahtar kelime kuralları ilgisiz başlıkları (spor, iş ilanı,
@@ -242,6 +250,19 @@ zararla kapanır. Sonuçlar dönemden döneme değişir (2026 tüm varyantlarda 
 büyük hisselerinden oluştuğu için sonuçlar biraz iyimser olabilir. TL'nin yüksek faiz ve enflasyon
 ortamında risksiz getiri de iyi bir kıyas noktasıdır.
 
+## Makine öğrenimi ve formasyon araştırması (`research/`)
+Son 3 yıl (2023-07 → 2026-06; son 5 ay siyasi çöküş nedeniyle hariç) + 10 yıllık kontrol, 77 hisse:
+- **Kısa (5 gün) ve orta vade (20 gün):** 46 gösterge ve 25 bin gösterge çifti makine öğrenimiyle tarandı.
+  Model (gradient boosting / lojistik) yazı-turadan biraz iyi (AUC ~0.53) ama 7 ayrı test yılında basit momentum
+  skorunu geçemedi. Tutarlı çalışan tek aile **trend/momentum**: MA200 eğimi, 52 haftalık zirveye yakınlık,
+  MA50/MA200, ADX. RSI, MACD, Bollinger, mum şekli ve hacim tek başına neredeyse hiç katkı vermedi.
+- **Gün içi (saatlik):** hisseler sıralanabiliyor ama komisyon sonrası en iyi dilim bile zararda → önerilmez.
+- **Formasyonlar** (OBO, TOBO, bayrak, ikili tepe/dip, üçgenler, kamalar, fincan-kulp): hiçbiri trendin söylediğinin
+  ötesinde fayda göstermedi; fincan-kulp kırılımı benzer trenddeki hisselerden **kötü** gitti. Alım sinyali olarak eklenmedi.
+Ayrıntılı tablolar: `.claude/skills/yatbot/bulgular.md`. Yeniden çalıştırma: `pip install -r research/requirements.txt`,
+sonra `python research/ml_calismasi.py gunluk` / `saatlik`, `python research/formasyon_calismasi.py`.
+Claude Code için `yatbot` skill'i (`.claude/skills/yatbot/`) araştırma kurallarını ve bulguları içerir.
+
 ## Dosyalar
 | Dosya | İçerik |
 |---|---|
@@ -261,5 +282,7 @@ ortamında risksiz getiri de iyi bir kıyas noktasıdır.
 | `indicators.py` | RSI, MA/EMA, MACD, Bollinger, Stochastic, ADX, ATR, pivotlar |
 | `data.py` | Binance ve Yahoo Finance veri kaynakları |
 | `storage.py` | SQLite (alarmlar, pozisyonlar, ayarlar) |
+| `research/` | Makine öğrenimi, gösterge çifti ve formasyon araştırması (botun çalışması için gerekmez) |
+| `.claude/skills/yatbot/` | Claude Code skill'i: araştırma protokolü, bulgular, bota ekleme haritası |
 
 Testler: `.venv\Scripts\python -m pytest`. Kurallar `strategy.py` başındaki sabitlerden değiştirilebilir.

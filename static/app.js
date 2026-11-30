@@ -96,6 +96,7 @@ function line(r, kind) {
     : [`stop ${pct(r.stop_pct)}`, r.target_pct != null ? `ilk direnç ${pct(r.target_pct)}` : "üstte direnç yok",
        r.rr ? `R/R 1:${num(r.rr, 1)}` : ""];
   if (r.rs !== null && kind !== "k") parts.push(r.rs ? "💪 endeksten güçlü" : "🐢 endeksten zayıf");
+  if (r.mom != null) parts.push(`momentum ${r.mom}/8` + (r.market === "bist" && r.mom < 4 ? " ⚠️ zayıf" : ""));
   return `<li class="click" data-s="${esc(r.symbol)}"><span class="ico">${kind === "k" ? "🚀" : "📉"}</span>
     <div class="body"><b>${esc(r.symbol)}</b> <span class="num">${num(r.price)}${u}</span>
     <div class="detail">${parts.filter(Boolean).join(" · ")}</div></div></li>`;
@@ -115,8 +116,9 @@ function renderScan() {
     ["1 şart eksik", cnt((r) => r.verdict === "izle")],
     ["📈 Yükselen trend", reg("yukselen")], ["📉 Düşen trend", reg("dusen")],
   ].map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
-  const u = rows.filter((r) => r.verdict === "uygun").sort((a, b) => (b.rr || 99) - (a.rr || 99));
-  const k = rows.filter((r) => r.breakout);
+  const byMom = (a, b) => (b.mom ?? -1) - (a.mom ?? -1);
+  const u = rows.filter((r) => r.verdict === "uygun").sort((a, b) => byMom(a, b) || (b.rr || 99) - (a.rr || 99));
+  const k = rows.filter((r) => r.breakout).sort(byMom);
   $("#list-uygun").innerHTML = u.length ? `<ul class="list">${u.map((r) => line(r, "g")).join("")}</ul>` : `<p class="empty">Şu an yok.</p>`;
   $("#list-kirilim").innerHTML = k.length ? `<ul class="list">${k.map((r) => line(r, "k")).join("")}</ul>` : `<p class="empty">Şu an yok.</p>`;
   $$("#tab-firsat li.click").forEach((li) => li.addEventListener("click", () => openAnalysis(li.dataset.s)));
@@ -147,9 +149,10 @@ function renderScanTable() {
       <td>${r.breakout ? '<span class="pill ok">🚀 Var</span>' : '<span class="muted">-</span>'}</td>
       <td class="r">${num(r.price)}${esc(r.unit)}</td><td class="r">${pct(r.stop_pct)}</td>
       <td class="r">${pct(r.target_pct)}</td><td class="r">${r.rr ? "1:" + num(r.rr, 1) : "-"}</td>
+      <td class="r">${r.mom == null ? "-" : `<span class="pill ${r.mom >= 6 ? "ok" : r.mom < 4 ? "warn" : ""}">${r.mom}/8</span>`}</td>
       <td>${r.rs === null ? "-" : r.rs ? "💪 güçlü" : "🐢 zayıf"}</td>
       <td class="muted small">${esc(r.missing.join(", "))}</td>
-    </tr>`).join("") : `<tr><td colspan="10" class="empty">Eşleşen sembol yok.</td></tr>`;
+    </tr>`).join("") : `<tr><td colspan="11" class="empty">Eşleşen sembol yok.</td></tr>`;
   $$("#scan-table tbody tr.click").forEach((tr) => tr.addEventListener("click", () => openAnalysis(tr.dataset.s)));
 }
 
@@ -207,6 +210,7 @@ async function analyze(sym) {
   renderSetup(d);
   renderBreakout(d);
   renderShort(d);
+  renderMomentum(d);
   renderNews(d.news, d.news_enabled);
   $("#an-report").textContent = d.report;
 }
@@ -303,6 +307,18 @@ function renderShort(d) {
   if (b.ok) h += `<div class="banner ok small">📐 Başlangıç stopu <b>${num(b.stop)}${esc(d.unit)}</b> (${pct((b.stop / d.price - 1) * 100)}) · iz süren stop 1.5 ATR · en fazla 10 gün</div>`;
   h += `<p class="muted small">3 yıllık testte BIST ve kriptoda iki dönemde de kârlı; kazanma ~%40, kazançlar kayıplardan büyük.</p>`;
   $("#an-short").innerHTML = h;
+}
+
+function renderMomentum(d) {
+  const m = d.momentum, el = $("#an-mom");
+  if (!m) { el.innerHTML = ""; return; }
+  const cls = m.score >= 6 ? "ok" : m.score < m.min ? "warn" : "";
+  let h = `<div class="row" style="justify-content:space-between"><h3>📈 Momentum skoru</h3><span class="pill ${cls}">${m.score}/8</span></div>
+    <div class="mom-bar">${Array.from({ length: 8 }, (_, i) => `<i class="${i < m.score ? "on" : ""}"></i>`).join("")}</div>
+    ${checkList(m.checks)}`;
+  if (m.warn && m.score < m.min) h += `<div class="banner warn small" style="margin-top:6px">⚠️ Momentum zayıf: portföy testinde skor ${m.min}'ün altındaki sinyaller elendiğinde kazanma oranı arttı, düşüşler azaldı.</div>`;
+  h += `<p class="muted small">${esc(m.table)}${m.warn ? "" : " · kriptoda kanıt zayıf, sadece bilgi"}. 8 koşulun her biri 1 puan; skor yükseldikçe sonraki getiriler 10 yılda düzenli arttı.</p>`;
+  el.innerHTML = h;
 }
 
 /* ---------------- simülasyon ---------------- */

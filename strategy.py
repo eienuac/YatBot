@@ -133,6 +133,7 @@ class Setup:
     market: tuple | None = None   # (uygun mu, açıklama) - piyasa filtresi
     short: object = None          # kısa vade sinyali (Breakout), taramada doldurulur
     warn: list = field(default_factory=list)   # bilgi uyarıları (karara etki etmez)
+    mom: object = None            # Momentum skoru (bilgi; sıralama ve uyarı için)
 
 
 LABELS = {
@@ -254,7 +255,7 @@ def setup_at(P: Prepared, i: int) -> Setup:
     if verdict in ("uygun", "teyit") and market is not None and not market[0]:
         verdict = "piyasa"
     return Setup(verdict, price, checks, sup, res, stop, target, rr, regime_at(P, i), market,
-                 warn=warnings_at(P, i))
+                 warn=warnings_at(P, i), mom=momentum_at(P, i))
 
 
 @dataclass
@@ -265,6 +266,71 @@ class Breakout:
     checks: list
     regime: str | None
     warn: list = field(default_factory=list)
+    mom: object = None
+
+
+# ---------------------------------------------------------------- momentum skoru
+MOM_MIN = 4   # BIST'te bu skorun altındaki sinyallere "momentum zayıf" uyarısı
+MOM_RS_DAYS = 63
+
+
+@dataclass
+class Momentum:
+    score: int
+    checks: list
+
+
+def momentum_at(P: Prepared, i: int) -> Momentum:
+    """8 koşullu momentum skoru (0-8). research/ çalışmalarında:
+    - 77 BIST hissesi, 2016-2026: skor arttıkça sonraki 2 hafta / 1 ay getirisi düzenli artıyor.
+    - Yürüyen pencere (7 ayrı test yılı): skor≥6 hisseler ortalamayı 5 günde 7/7, 20 günde 6/7 yılda geçti;
+      makine öğrenimi modeli (gradient boosting) bunu geçemedi.
+    - Portföy testi: mevcut sinyaller + skor≥4 filtresi iki dönemde de en büyük düşüşü azalttı."""
+    c, cl = P.c, P.c["c"]
+    price = cl[i]
+    ma200, ma200_20 = P.ma200[i], P.ma200[i - 20] if i >= 20 else None
+    hi250 = max(cl[max(0, i - 250):i + 1])
+    rs = None
+    if P.bench is not None and i >= MOM_RS_DAYS:
+        days, bc, pos, _ = P.bench
+        k, k0 = pos.get(_day(c["t"][i])), pos.get(_day(c["t"][i - MOM_RS_DAYS]))
+        if k is not None and k0 is not None:
+            rs = (cl[i] / cl[i - MOM_RS_DAYS] - 1, bc[k] / bc[k0] - 1)
+    r20 = cl[i] / cl[i - 20] - 1 if i >= 20 else None
+    adx, pdi, mdi, hist = P.adx[i], P.pdi[i], P.mdi[i], P.hist[i]
+    checks = [
+        Check("MA200 yükseliyor", ma200 is not None and ma200_20 is not None and ma200 > ma200_20,
+              "uzun vadeli trend yukarı" if ma200 and ma200_20 and ma200 > ma200_20 else "uzun vadeli trend yukarı değil", False),
+        Check("Son 20 günde %10+ yükseliş", r20 is not None and r20 > 0.10,
+              f"20 günlük getiri %{r20 * 100:+.1f}" if r20 is not None else "-", False),
+        Check("Gün yeşil kapandı", price > c["o"][i], "kapanış açılışın üstünde" if price > c["o"][i] else "kırmızı mum", False),
+        Check("ADX > 25 (güçlü trend)", adx is not None and adx > 25, f"ADX {adx:.0f}" if adx is not None else "-", False),
+        Check("+DI > −DI (alıcılar baskın)", pdi is not None and mdi is not None and pdi > mdi,
+              f"+DI {pdi:.0f} · −DI {mdi:.0f}" if pdi is not None and mdi is not None else "-", False),
+        Check("MACD histogram pozitif", hist is not None and hist > 0, "momentum artıda" if hist and hist > 0 else "momentum ekside", False),
+        Check("Son 3 ayda endeksten güçlü", rs is not None and rs[0] > rs[1],
+              f"hisse %{rs[0] * 100:+.0f} · endeks %{rs[1] * 100:+.0f}" if rs else "endeks verisi yok", False),
+        Check("52 haftalık zirveye %5'ten yakın", price >= 0.95 * hi250, f"zirve {fmt(hi250)} (%{(price / hi250 - 1) * 100:+.1f})", False),
+    ]
+    return Momentum(sum(x.ok for x in checks), checks)
+
+
+MOM_TABLE = "Testte (BIST, 2022-2026) 2 hafta sonra ort.: skor 0 → %+0.9 · 4 → %+2.1 · 6 → %+3.1 · 8 → %+4.5 (sıradan gün %+2.3)"
+
+
+def momentum_lines(m, warn=True, crypto=False) -> list:
+    """Rapor satırları. warn: sinyal varsa ve skor MOM_MIN altındaysa uyarı ekle.
+    crypto: kriptoda kanıt zayıf → uyarı yok, sadece bilgi."""
+    if m is None:
+        return []
+    bar = "🟩" * m.score + "⬜" * (8 - m.score)
+    out = [f"📈 Momentum skoru: {m.score}/8 {bar}"]
+    out += [f"   {'✅' if x.ok else '▫️'} {x.name} · {x.detail}" for x in m.checks]
+    if warn and not crypto and m.score < MOM_MIN:
+        out.append(f"⚠️ Momentum zayıf ({m.score}/8): portföy testinde skor {MOM_MIN}'ün altındaki sinyaller "
+                   "elendiğinde kazanma oranı arttı, düşüşler azaldı. Ya geç ya da küçük pozisyon.")
+    out.append("   " + MOM_TABLE + (" · kriptoda kanıt zayıf, sadece bilgi" if crypto else ""))
+    return out
 
 
 def fake_breakout_at(P: Prepared, i: int, days: int = 3):
@@ -315,7 +381,7 @@ def breakout_at(P: Prepared, i: int) -> Breakout:
     ]
     ok = all(x.ok for x in checks)
     warn = warnings_at(P, i) + (_close_strength_warn(P, i) if ok else [])
-    return Breakout(ok, price, price - BO_STOP_ATR * atr, checks, reg, warn)
+    return Breakout(ok, price, price - BO_STOP_ATR * atr, checks, reg, warn, momentum_at(P, i))
 
 
 def short_at(P: Prepared, i: int) -> Breakout:
@@ -333,16 +399,16 @@ def short_at(P: Prepared, i: int) -> Breakout:
     ]
     ok = all(x.ok for x in checks)
     warn = warnings_at(P, i) + (_close_strength_warn(P, i) if ok else [])
-    return Breakout(ok, price, price - SHORT_TRAIL_ATR * atr, checks, regime_at(P, i), warn)
+    return Breakout(ok, price, price - SHORT_TRAIL_ATR * atr, checks, regime_at(P, i), warn, momentum_at(P, i))
 
 
-def evaluate_short(c) -> Breakout:
+def evaluate_short(c, bench=None) -> Breakout:
     if len(c["c"]) <= WARMUP:
         return Breakout(False, c["c"][-1] if c["c"] else 0.0, None, [], None)
-    return short_at(Prepared(c), len(c["c"]) - 1)
+    return short_at(Prepared(c, bench), len(c["c"]) - 1)
 
 
-def format_short(name, u, b: Breakout, live_price=None) -> str:
+def format_short(name, u, b: Breakout, live_price=None, mom_warn=True) -> str:
     out = [f"⚡ {name} · kısa vade analizi (günlük, birkaç gün - 2 hafta)", "", regime_line(b.regime), ""]
     if not b.checks:
         return "\n".join(out + ["❔ Yeterli veri yok."])
@@ -350,6 +416,7 @@ def format_short(name, u, b: Breakout, live_price=None) -> str:
     out += [""] + [f"{'✅' if x.ok else '❌'} {x.name}\n     {x.detail}" for x in b.checks]
     if b.warn:
         out += [""] + b.warn
+    out += [""] + momentum_lines(b.mom, b.ok, crypto=not mom_warn)
     if b.ok and b.stop:
         out += ["", "📐 Kurallara göre plan",
                 f"Başlangıç stopu: {fmt(b.stop)}{u} (%{(b.stop / b.price - 1) * 100:+.1f}, kapanış − {SHORT_TRAIL_ATR:g} ATR)",
@@ -375,7 +442,7 @@ def regime_line(reg):
     return f"Grafik türü: {label}\n   {note}"
 
 
-def format_breakout(name, u, b: Breakout, live_price=None) -> str:
+def format_breakout(name, u, b: Breakout, live_price=None, mom_warn=True) -> str:
     out = [f"🚀 {name} · kırılım analizi (günlük)", "", regime_line(b.regime), ""]
     if not b.checks:
         return "\n".join(out + ["❔ Yeterli veri yok."])
@@ -383,6 +450,7 @@ def format_breakout(name, u, b: Breakout, live_price=None) -> str:
     out += [""] + [f"{'✅' if x.ok else '❌'} {x.name}\n     {x.detail}" for x in b.checks]
     if b.warn:
         out += [""] + b.warn
+    out += [""] + momentum_lines(b.mom, b.ok, crypto=not mom_warn)
     if b.ok and b.stop:
         out += ["", "📐 Kurallara göre plan",
                 f"Başlangıç stopu: {fmt(b.stop)}{u} (%{(b.stop / b.price - 1) * 100:+.1f}, kapanış − {BO_STOP_ATR:g} ATR)",
@@ -424,7 +492,7 @@ def levels(c, n=3):
     return sup[:n], res[:n]
 
 
-def format_setup(name, u, st: Setup, live_price=None) -> str:
+def format_setup(name, u, st: Setup, live_price=None, mom_warn=True) -> str:
     out = [f"🎯 {name} · geri çekilme analizi (günlük)", "", regime_line(st.regime), "", LABELS[st.verdict]]
     if st.verdict == "veri":
         return "\n".join(out)
@@ -443,6 +511,7 @@ def format_setup(name, u, st: Setup, live_price=None) -> str:
     out += [f"{'✅' if x.ok else '▫️'} {x.name} · {x.detail}" for x in conf]
     if st.warn:
         out += [""] + st.warn
+    out += [""] + momentum_lines(st.mom, st.verdict in ("uygun", "teyit", "piyasa"), crypto=not mom_warn)
     if info:
         out += ["", "Bilgi (karara etki etmez)"]
         out += [f"{'💪' if x.ok else '🐢'} {x.name}: {'evet' if x.ok else 'hayır'} · {x.detail}" for x in info]

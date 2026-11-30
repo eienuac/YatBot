@@ -1,0 +1,6 @@
+# Sadece araştırma scriptleri için (bot bunlara ihtiyaç duymaz)
+pandas
+numpy
+scikit-learn
+matplotlib
+yfinance

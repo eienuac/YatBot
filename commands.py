@@ -300,7 +300,7 @@ def alim_report(data, text, store=None):
     d1 = data.candles(market, symbol, "1d", analysis.LOOKBACK)
     st = strategy.evaluate(d1, bench_for(data, market, symbol), market_filter=(market == "bist"))
     name, u = display(symbol), unit(market, symbol)
-    body = strategy.format_setup(name, u, st, data.price(market, symbol))
+    body = strategy.format_setup(name, u, st, data.price(market, symbol), mom_warn=(market == "bist"))
     body += news_section(store, market, symbol, f"/alim kararı: {strategy.LABELS[st.verdict]}")[0]
     if market == "bist":
         body += "\nℹ️ BIST verisi ~15 dk gecikmeli."
@@ -312,9 +312,9 @@ def alim_report(data, text, store=None):
 def kirilim_report(data, text, store=None):
     market, symbol = _resolve(data, text)
     d1 = data.candles(market, symbol, "1d", analysis.LOOKBACK)
-    b = strategy.evaluate_breakout(d1)
+    b = strategy.evaluate_breakout(d1, bench_for(data, market, symbol))
     name, u = display(symbol), unit(market, symbol)
-    body = strategy.format_breakout(name, u, b, data.price(market, symbol))
+    body = strategy.format_breakout(name, u, b, data.price(market, symbol), mom_warn=(market == "bist"))
     body += news_section(store, market, symbol, "kırılım sinyali " + ("VAR" if b.ok else "yok"))[0]
     if market == "bist":
         body += "\nℹ️ BIST verisi ~15 dk gecikmeli."
@@ -327,9 +327,9 @@ def kirilim_report(data, text, store=None):
 def kisa_report(data, text, store=None):
     market, symbol = _resolve(data, text)
     d1 = data.candles(market, symbol, "1d", analysis.LOOKBACK)
-    b = strategy.evaluate_short(d1)
+    b = strategy.evaluate_short(d1, bench_for(data, market, symbol))
     name, u = display(symbol), unit(market, symbol)
-    body = strategy.format_short(name, u, b, data.price(market, symbol))
+    body = strategy.format_short(name, u, b, data.price(market, symbol), mom_warn=(market == "bist"))
     body += news_section(store, market, symbol, "kısa vade sinyali " + ("VAR" if b.ok else "yok"))[0]
     if market == "bist":
         body += "\nℹ️ BIST verisi ~15 dk gecikmeli."

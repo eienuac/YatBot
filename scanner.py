@@ -87,10 +87,10 @@ def scan(data, scope="hepsi", extra=()):
         failed += len(syms) - len(got)
         for s, c in got.items():
             st = strategy.evaluate(c, bench, market_filter=True)
-            st.short = strategy.evaluate_short(c)
+            st.short = strategy.evaluate_short(c, bench)
             if st.market is not None:
                 market_state = st.market
-            results.append(("bist", s, st, strategy.evaluate_breakout(c)))
+            results.append(("bist", s, st, strategy.evaluate_breakout(c, bench)))
     if "crypto" in markets:
         syms = sorted(set(crypto_universe(data)) | {s for m, s in extra if m == "crypto"})
         with ThreadPoolExecutor(max_workers=8) as ex:
@@ -100,9 +100,10 @@ def scan(data, scope="hepsi", extra=()):
             if c is None or not c["c"]:
                 failed += 1
             else:
-                st = strategy.evaluate(c, btc if s != "BTCUSDT" else None)
-                st.short = strategy.evaluate_short(c)
-                results.append(("crypto", s, st, strategy.evaluate_breakout(c)))
+                b = btc if s != "BTCUSDT" else None
+                st = strategy.evaluate(c, b)
+                st.short = strategy.evaluate_short(c, b)
+                results.append(("crypto", s, st, strategy.evaluate_breakout(c, b)))
     return results, failed, market_state
 
 
@@ -126,6 +127,20 @@ def _news_tag(newsmap, sym):
     return tag
 
 
+def _mom_tag(market, m, signal=True):
+    """'M6/8' etiketi; BIST'te sinyal varken skor düşükse uyarı."""
+    if m is None:
+        return []
+    tag = [f"M{m.score}/8"]
+    if signal and market == "bist" and m.score < strategy.MOM_MIN:
+        tag.append("⚠️ momentum zayıf")
+    return tag
+
+
+def _mom(x):
+    return x.mom.score if x.mom is not None else -1
+
+
 def _line(market, sym, st, new):
     u = unit(market, sym)
     parts = [f"{display(sym)} {fmt(st.price)}{u}"]
@@ -138,6 +153,7 @@ def _line(market, sym, st, new):
     elif st.target is None and st.stop:
         parts.append("üstte direnç yok")
     parts += _rs(st)
+    parts += _mom_tag(market, st.mom, st.verdict in ("uygun", "piyasa", "teyit"))
     if st.warn:
         parts.append("⚠️ sahte kırılım")
     return "• " + " · ".join(parts) + (" 🆕" if new else "")
@@ -149,6 +165,7 @@ def _bo_line(market, sym, b, new):
     vol = next((x.detail for x in b.checks if "Hacim" in x.name), "")
     if vol:
         parts.append(vol.replace("Hacim ortalamanın", "hacim"))
+    parts += _mom_tag(market, b.mom)
     if any("Sahte" in w for w in b.warn):
         parts.append("⚠️ sahte kırılım")
     elif b.warn:
@@ -161,10 +178,11 @@ def format_scan(results, failed, scope, previous=(), market_state=None, newsmap=
     by = {k: [] for k in ORDER}
     for m, s, st, bo in results:
         by[st.verdict].append((m, s, st))
-    for k in by:  # en iyi R/R önce
-        by[k].sort(key=lambda x: -(x[2].rr or 99))
-    bos = [(m, s, bo) for m, s, st, bo in results if bo.ok]
-    shorts = [(m, s, st.short) for m, s, st, bo in results if st.short is not None and st.short.ok]
+    for k in by:  # önce momentum skoru yüksek olan, eşitse en iyi R/R
+        by[k].sort(key=lambda x: (-_mom(x[2]), -(x[2].rr or 99)))
+    bos = sorted(((m, s, bo) for m, s, st, bo in results if bo.ok), key=lambda x: -_mom(x[2]))
+    shorts = sorted(((m, s, st.short) for m, s, st, bo in results if st.short is not None and st.short.ok),
+                    key=lambda x: -_mom(x[2]))
     n_bist = sum(r[0] == "bist" for r in results)
     n_cr = sum(r[0] == "crypto" for r in results)
     regs = {}
@@ -202,6 +220,7 @@ def format_scan(results, failed, scope, previous=(), market_state=None, newsmap=
         if len(by["izle"]) > 10:
             out.append(f"… ve {len(by['izle']) - 10} tane daha")
     out += ["", f"❌ Uygun değil: {len(by['yok'])} · ❔ veri yetersiz: {len(by['veri'])}",
+            "M6/8 = momentum skoru (8 koşuldan kaçı tutuyor); listeler yüksekten düşüğe sıralı.",
             "Detay ve grafik: /alim SEMBOL · /kirilim SEMBOL · /kisa SEMBOL",
             "⚠️ Kural tabanlı tarama, yatırım tavsiyesi değildir. BIST ~15 dk gecikmeli."]
     text = "\n".join(out)
