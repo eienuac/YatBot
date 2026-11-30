@@ -59,7 +59,7 @@ python research/formasyon_calismasi.py ornek    # formasyon örnek grafikleri
 | Tarama listesi | `scanner.scan`, `scanner.format_scan` (sıralama: momentum ↓) |
 | Komutlar | `commands.py` (`*_report`, `cmd_*`), menü `bot.py` |
 | Web | `web.py` (`/api/scan` → `_scan_row`, `/api/analyze`), `static/app.js`, `static/index.html`, `static/style.css` |
-| Simülasyon | `paper.py` (`scan_market`, `tick`) |
+| Simülasyon | `paper.py`: `tick` → `_pending` (işlenmemiş kapanmış günler) → `_advance` (stoplar saatlik veriyle gerçek saatinde) → `scan_market(at=geçmiş an)`; bot kapalıyken geçen süreyi bot açıkmış gibi oynatır |
 | Testler | `tests/` (pytest; sahte veriyle) |
 
 Yeni bir koşul eklerken: `Check(name, ok, detail, required, info)` kullan; kararı değiştirmeyen şeyler `info=True` veya `warn` olsun. README'deki ilgili bölümü güncelle.
