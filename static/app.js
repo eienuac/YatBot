@@ -157,8 +157,12 @@ function renderScanTable() {
 }
 
 /* ================================================================ ANALİZ */
-let charts = [];
+let charts = [];          // pencere boyu değişince genişliği güncellenen tüm grafikler
+let anCharts = [];        // analiz sekmesinin grafikleri (ana + RSI + MACD)
 let CURRENT = null;
+let TF = localStorage.getItem("yb-tf") || "1d";
+const CHART_CACHE = new Map();
+const TF_NAME = { "15m": "15 dakikalık", "1h": "saatlik", "4h": "4 saatlik", "1d": "günlük", "1w": "haftalık" };
 
 function chartOpts(el, extra = {}) {
   return Object.assign({
@@ -172,16 +176,26 @@ function chartOpts(el, extra = {}) {
   }, extra);
 }
 function resizeCharts() {
-  charts.forEach(({ chart, el }) => chart.applyOptions({ width: el.clientWidth }));
+  charts.forEach(({ chart, el }) => {
+    if (!el.clientWidth) return;  // gizli sekme
+    const o = chart.options();
+    if (o.width !== el.clientWidth || o.height !== el.clientHeight) chart.applyOptions({ width: el.clientWidth, height: el.clientHeight });
+  });
+  DRAW.dirty = true;
 }
 window.addEventListener("resize", resizeCharts);
+if (window.ResizeObserver) {
+  const ro = new ResizeObserver(() => resizeCharts());
+  ["main", "#chart-main", "#chart-rsi", "#chart-macd"].forEach((s) => ro.observe(document.querySelector(s)));
+}
 
+// Ana grafik, RSI ve MACD aynı zaman noktalarına sahip (boşluklar whitespace), bu yüzden mantıksal aralıkla birebir senkron.
 function syncCharts(list) {
   let lock = false;
-  list.forEach((a) => a.timeScale().subscribeVisibleTimeRangeChange((range) => {
+  list.forEach((a) => a.timeScale().subscribeVisibleLogicalRangeChange((range) => {
     if (lock || !range) return;
     lock = true;
-    list.forEach((b) => { if (b !== a) try { b.timeScale().setVisibleRange(range); } catch (_) { /* veri yok */ } });
+    list.forEach((b) => { if (b !== a) b.timeScale().setVisibleLogicalRange(range); });
     lock = false;
   }));
 }
@@ -207,7 +221,8 @@ async function analyze(sym) {
   $("#an-price").textContent = num(d.price) + d.unit;
   $("#an-regime").innerHTML = `Grafik türü: ${regimePill(d.regime)} <span class="muted">${esc(d.regime.note)}</span>` +
     (d.decided ? `<div class="muted small" style="margin-top:4px">🕒 Sinyal kararları ${esc(d.decided)} kapanışına göre${d.open_candle ? " (bugünkü mum henüz kapanmadı; grafikte görünür, kapanınca karar güncellenir)" : ""}.</div>` : "");
-  drawCharts(d);
+  loadDrawings();
+  setTf(TF);
   renderSetup(d);
   renderBreakout(d);
   renderShort(d);
@@ -216,29 +231,69 @@ async function analyze(sym) {
   $("#an-report").textContent = d.report;
 }
 
-function drawCharts(d) {
-  charts.forEach(({ chart }) => chart.remove());
-  charts = [];
+/* ---------------- zaman dilimi ---------------- */
+async function setTf(tf) {
+  if (!TF_NAME[tf]) tf = "1d";
+  TF = tf;
+  localStorage.setItem("yb-tf", tf);
+  $$("#tf-bar button").forEach((b) => b.classList.toggle("active", b.dataset.tf === tf));
+  if (!CURRENT) return;
+  let cd = CURRENT;
+  if (tf !== "1d") {
+    const key = CURRENT.full + "|" + tf, hit = CHART_CACHE.get(key);
+    if (hit && Date.now() - hit.at < 60000) cd = hit.d;
+    else {
+      $("#tf-info").textContent = `${TF_NAME[tf]} veri yükleniyor…`;
+      const sym = CURRENT.full;
+      try { cd = await api(`/api/chart?q=${encodeURIComponent(sym)}&tf=${tf}`); } catch (e) { $("#tf-info").textContent = "⚠️ " + e.message; return; }
+      CHART_CACHE.set(key, { at: Date.now(), d: cd });
+      if (TF !== tf || !CURRENT || CURRENT.full !== sym) return;  // bu arada başka dilim/sembol seçildi
+    }
+  }
+  drawCharts(cd, tf);
+}
+$$("#tf-bar button").forEach((b) => b.addEventListener("click", () => setTf(b.dataset.tf)));
+
+function drawCharts(cd, tf) {
+  anCharts.forEach((c) => c.chart.remove());
+  charts = charts.filter((c) => !anCharts.includes(c));
+  anCharts = [];
+  DRAW.main = DRAW.series = null;
   const LC = window.LightweightCharts;
   if (!LC) { $("#chart-main").textContent = "Grafik kütüphanesi yüklenemedi (internet bağlantısını kontrol et)."; return; }
+  const d = CURRENT;
   const up = css("--up"), down = css("--down");
-  const mk = (id, extra) => { const el = $(id); const chart = LC.createChart(el, chartOpts(el, extra)); charts.push({ chart, el }); return chart; };
+  const intraday = tf !== "1d" && tf !== "1w";
+  const common = {
+    rightPriceScale: { borderColor: css("--border"), minimumWidth: 78 },
+    timeScale: { borderColor: css("--border"), timeVisible: intraday, secondsVisible: false, rightOffset: 6 },
+  };
+  const mk = (id, extra = {}) => {
+    const el = $(id);
+    const chart = LC.createChart(el, chartOpts(el, { ...common, ...extra }));
+    const c = { chart, el };
+    charts.push(c); anCharts.push(c);
+    return chart;
+  };
+  const times = cd.candles.map((x) => x.time);
+  const pad = (data) => { const m = new Map(data.map((p) => [p.time, p])); return times.map((t) => m.get(t) || { time: t }); };
 
   const main = mk("#chart-main");
   const candles = main.addCandlestickSeries({ upColor: up, downColor: down, borderVisible: false, wickUpColor: up, wickDownColor: down });
-  candles.setData(d.candles);
+  candles.setData(cd.candles);
   const lineS = (data, color, w = 1.5, style = 0) => {
     const s = main.addLineSeries({ color, lineWidth: w, lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
     s.setData(data);
   };
-  lineS(d.bb_up, css("--muted"), 1, 2);
-  lineS(d.bb_lo, css("--muted"), 1, 2);
-  lineS(d.ma20, css("--ma20"));
-  lineS(d.ma50, css("--ma50"));
-  lineS(d.ma200, css("--ma200"), 2);
+  lineS(cd.bb_up, css("--muted"), 1, 2);
+  lineS(cd.bb_lo, css("--muted"), 1, 2);
+  lineS(cd.ma20, css("--ma20"));
+  lineS(cd.ma50, css("--ma50"));
+  lineS(cd.ma200, css("--ma200"), 2);
   const vol = main.addHistogramSeries({ priceScaleId: "vol", priceFormat: { type: "volume" }, lastValueVisible: false, priceLineVisible: false });
   main.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
-  vol.setData(d.volume.map((v) => ({ time: v.time, value: v.value, color: (v.up ? up : down) + "66" })));
+  vol.setData(cd.volume.map((v) => ({ time: v.time, value: v.value, color: (v.up ? up : down) + "66" })));
+  // destek/direnç ve stoplar günlük analizden gelir; fiyat seviyesi oldukları için her zaman diliminde geçerli
   const narrow = $("#chart-main").clientWidth < 640;  // telefonda etiketler üst üste binmesin
   const pl = (price, color, title, style = 2) => price && candles.createPriceLine({ price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title: narrow ? "" : title });
   // destek/direnç: sadece çizgi (renk yeterli); fare çizginin üstüne gelince küçük etiket
@@ -266,17 +321,326 @@ function drawCharts(d) {
 
   const rsi = mk("#chart-rsi");
   const rs = rsi.addLineSeries({ color: css("--ma200"), lineWidth: 1.5, priceLineVisible: false });
-  rs.setData(d.rsi);
+  rs.setData(pad(cd.rsi));
   rs.createPriceLine({ price: 70, color: down, lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
   rs.createPriceLine({ price: 30, color: up, lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
   const macd = mk("#chart-macd");
-  macd.addHistogramSeries({ priceLineVisible: false }).setData(d.macd.map((p) => ({ ...p, color: p.value >= 0 ? up : down })));
+  macd.addHistogramSeries({ priceLineVisible: false }).setData(pad(cd.macd.map((p) => ({ ...p, color: p.value >= 0 ? up : down }))));
 
-  const n = d.candles.length;
-  if (n > 180) main.timeScale().setVisibleRange({ from: d.candles[n - 180].time, to: d.candles[n - 1].time });
-  syncCharts(charts.map((c) => c.chart));
-  if (n > 180) main.timeScale().setVisibleRange({ from: d.candles[n - 180].time, to: d.candles[n - 1].time });
+  const n = times.length;
+  const start = { from: Math.max(0, n - 180), to: n + 5 };
+  anCharts.forEach((c) => c.chart.timeScale().setVisibleLogicalRange(start));
+  syncCharts(anCharts.map((c) => c.chart));
+
+  DRAW.main = main; DRAW.series = candles; DRAW.bars = cd.candles; DRAW.times = times;
+  DRAW.refP = cd.candles[n - 1].close;
+  const diffs = times.slice(-21).map((t, i, a) => (i ? t - a[i - 1] : 0)).slice(1).sort((x, y) => x - y);
+  DRAW.step = diffs[diffs.length >> 1] || 86400;
+  DRAW.dirty = true;
+  $("#tf-info").textContent = `${TF_NAME[tf]} · ${n} mum` + (d.market === "bist" && intraday ? " · BIST ~15 dk gecikmeli" : "");
 }
+
+/* ---------------- çizim araçları ----------------
+   Çizimler (zaman, fiyat) olarak saklanır: zaman dilimi değişse de aynı yerde kalır.
+   Sembol başına tarayıcıda (localStorage) tutulur. */
+const DRAW = {
+  main: null, series: null, bars: [], times: [], step: 86400, refP: 1,
+  tool: "cursor", color: "#facc15", magnet: localStorage.getItem("yb-magnet") === "1",
+  items: [], sel: -1, pending: null, drag: null, block: false, sig: "", dirty: true, downAt: null,
+};
+const ONE_POINT = new Set(["hline", "vline"]);
+const FIB = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
+
+const drawKey = () => "yb-draw:" + (CURRENT ? CURRENT.full : "");
+function loadDrawings() {
+  try { DRAW.items = JSON.parse(localStorage.getItem(drawKey()) || "[]"); } catch (_) { DRAW.items = []; }
+  DRAW.sel = -1; DRAW.pending = null; DRAW.drag = null; DRAW.dirty = true;
+}
+function saveDrawings() { localStorage.setItem(drawKey(), JSON.stringify(DRAW.items)); DRAW.dirty = true; }
+
+// zaman <-> mantıksal indeks (mumlar arası doğrusal; veri dışında medyan mum aralığıyla uzatılır)
+function t2l(t) {
+  const T = DRAW.times, n = T.length;
+  if (n < 2) return 0;
+  if (t <= T[0]) return (t - T[0]) / DRAW.step;
+  if (t >= T[n - 1]) return n - 1 + (t - T[n - 1]) / DRAW.step;
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (T[m] <= t) lo = m; else hi = m; }
+  return lo + (t - T[lo]) / (T[hi] - T[lo]);
+}
+function l2t(l) {
+  const T = DRAW.times, n = T.length;
+  if (n < 2) return T[0] || 0;
+  if (l <= 0) return T[0] + l * DRAW.step;
+  if (l >= n - 1) return T[n - 1] + (l - n + 1) * DRAW.step;
+  const i = Math.floor(l);
+  return T[i] + (l - i) * (T[i + 1] - T[i]);
+}
+// kütüphane kesirli indekste koordinat vermiyor: iki komşu mum arasında doğrusal
+function X(t) {
+  const ts = DRAW.main.timeScale(), l = t2l(t), i = Math.floor(l), f = l - i;
+  const a = ts.logicalToCoordinate(i);
+  if (!f || a == null) return a;
+  const b = ts.logicalToCoordinate(i + 1);
+  return b == null ? a : a + f * (b - a);
+}
+const Y = (p) => DRAW.series.priceToCoordinate(p);
+function paneSize() {
+  return { w: DRAW.main.timeScale().width(), h: DRAW.main.options().height - DRAW.main.timeScale().height() };
+}
+// ekran noktası -> (zaman, fiyat); mum ortasına yapışır, mıknatıs açıksa OHLC'ye
+function pointAt(x, y, magnet = DRAW.magnet) {
+  let l = DRAW.main.timeScale().coordinateToLogical(x);
+  let p = DRAW.series.coordinateToPrice(y);
+  if (l == null || p == null) return null;
+  l = Math.round(l);
+  if (magnet && l >= 0 && l < DRAW.bars.length) {
+    const b = DRAW.bars[l];
+    let best = null, bd = 40;
+    [b.open, b.high, b.low, b.close].forEach((v) => { const dy = Math.abs(Y(v) - y); if (dy < bd) { bd = dy; best = v; } });
+    if (best !== null) p = best;
+  }
+  return { t: l2t(l), p };
+}
+
+function setTool(tool) {
+  DRAW.tool = tool;
+  DRAW.pending = null;
+  $$("#draw-bar button").forEach((b) => b.classList.toggle("active", b.dataset.tool === tool));
+  $("#chart-wrap").classList.toggle("drawing", tool !== "cursor");
+  $("#chart-wrap").style.touchAction = tool !== "cursor" ? "none" : "";
+  DRAW.dirty = true;
+}
+$$("#draw-bar button").forEach((b) => b.addEventListener("click", () => setTool(b.dataset.tool)));
+$$("#draw-colors button").forEach((b) => b.addEventListener("click", () => {
+  DRAW.color = b.dataset.color;
+  $$("#draw-colors button").forEach((x) => x.classList.toggle("active", x === b));
+  if (DRAW.sel >= 0) { DRAW.items[DRAW.sel].color = DRAW.color; saveDrawings(); }
+}));
+const magnetBtn = $("#draw-magnet");
+magnetBtn.classList.toggle("active", DRAW.magnet);
+magnetBtn.addEventListener("click", () => {
+  DRAW.magnet = !DRAW.magnet;
+  magnetBtn.classList.toggle("active", DRAW.magnet);
+  localStorage.setItem("yb-magnet", DRAW.magnet ? "1" : "0");
+});
+function deleteSelected() {
+  if (DRAW.sel < 0) return;
+  DRAW.items.splice(DRAW.sel, 1);
+  DRAW.sel = -1;
+  saveDrawings();
+}
+$("#draw-del").addEventListener("click", deleteSelected);
+$("#draw-clear").addEventListener("click", () => {
+  if (!DRAW.items.length || !confirm(`${CURRENT ? CURRENT.symbol : ""} üzerindeki ${DRAW.items.length} çizim silinsin mi?`)) return;
+  DRAW.items = []; DRAW.sel = -1; saveDrawings();
+});
+
+// --- çizim ---
+function tag(ctx, text, x, y, color, align = "left") {
+  ctx.font = "600 11px Inter, system-ui, sans-serif";
+  const w = ctx.measureText(text).width + 10;
+  const bx = align === "right" ? x - w : align === "center" ? x - w / 2 : x;
+  ctx.fillStyle = "rgba(11, 8, 18, .88)";
+  ctx.fillRect(bx, y - 9, w, 18);
+  ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.strokeRect(bx + .5, y - 8.5, w - 1, 17);
+  ctx.fillStyle = color; ctx.textBaseline = "middle";
+  ctx.fillText(text, bx + 5, y + .5);
+}
+function alpha(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+}
+function pts(it) { return it.pts.map((q) => ({ x: X(q.t), y: Y(q.p) })); }
+function rayEnd(a, b, w, h) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  if (!dx && !dy) return b;
+  const k = Math.max(w, h) * 4 / Math.hypot(dx, dy);
+  return { x: b.x + dx * k, y: b.y + dy * k };
+}
+function drawItem(ctx, it, sel, w, h) {
+  const P = pts(it), c = it.color;
+  if (P.some((q) => q.x == null || q.y == null)) return;
+  const [a, b] = P;
+  ctx.strokeStyle = c; ctx.lineWidth = sel ? 2.2 : 1.6; ctx.setLineDash([]);
+  const seg = (p, q) => { ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke(); };
+  if (it.type === "trend") seg(a, b);
+  else if (it.type === "ray") seg(a, rayEnd(a, b, w, h));
+  else if (it.type === "hline") { seg({ x: 0, y: a.y }, { x: w, y: a.y }); tag(ctx, num(it.pts[0].p), w - 2, a.y, c, "right"); }
+  else if (it.type === "vline") seg({ x: a.x, y: 0 }, { x: a.x, y: h });
+  else if (it.type === "rect") {
+    ctx.fillStyle = alpha(c, 0.12);
+    ctx.fillRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+    ctx.strokeRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+  } else if (it.type === "fib") {
+    const p0 = it.pts[0].p, p1 = it.pts[1].p, x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x, x0 + 40);
+    ctx.setLineDash([4, 4]); ctx.lineWidth = 1; seg(a, b); ctx.setLineDash([]);
+    FIB.forEach((f, i) => {
+      const y = Y(p1 + (p0 - p1) * f);
+      if (y == null) return;
+      if (i < FIB.length - 1) {
+        const y2 = Y(p1 + (p0 - p1) * FIB[i + 1]);
+        ctx.fillStyle = alpha(c, i % 2 ? 0.05 : 0.10);
+        ctx.fillRect(x0, Math.min(y, y2), x1 - x0, Math.abs(y2 - y));
+      }
+      ctx.lineWidth = f === 0.618 || f === 0.5 ? 1.6 : 1;
+      seg({ x: x0, y }, { x: x1, y });
+      ctx.font = "11px Inter, system-ui, sans-serif"; ctx.fillStyle = c; ctx.textBaseline = "bottom";
+      ctx.fillText(`${f} (${num(p1 + (p0 - p1) * f)})`, x0 + 3, y - 2);
+    });
+  } else if (it.type === "measure") {
+    const p0 = it.pts[0].p, p1 = it.pts[1].p, upc = p1 >= p0;
+    const col = upc ? css("--up") : css("--down");
+    ctx.fillStyle = upc ? "rgba(52, 211, 153, .14)" : "rgba(248, 113, 113, .14)";
+    ctx.fillRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+    ctx.strokeStyle = col; ctx.lineWidth = 1;
+    const mx = (a.x + b.x) / 2;
+    ctx.beginPath(); ctx.moveTo(mx, a.y); ctx.lineTo(mx, b.y); ctx.stroke();
+    const bars = Math.round(t2l(it.pts[1].t) - t2l(it.pts[0].t));
+    const ch = (p1 / p0 - 1) * 100;
+    const ly = upc ? Math.min(a.y, b.y) - 14 : Math.max(a.y, b.y) + 14;
+    tag(ctx, `${ch >= 0 ? "+" : ""}${num(ch, 2)}% (${num(p1 - p0)}) · ${bars} mum`, mx, Math.max(12, Math.min(h - 12, ly)), col, "center");
+  }
+  if (sel) {
+    const handles = it.type === "hline" ? [{ x: Math.min(60, w / 2), y: a.y }] : it.type === "vline" ? [{ x: a.x, y: h / 2 }] : P;
+    handles.forEach((q) => {
+      ctx.beginPath(); ctx.arc(q.x, q.y, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = "#0b0812"; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = c; ctx.stroke();
+    });
+  }
+}
+function render() {
+  const cv = $("#draw-layer"), el = $("#chart-main");
+  const W = el.clientWidth, H = el.clientHeight, dpr = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    cv.style.width = W + "px"; cv.style.height = H + "px";
+  }
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (!DRAW.main) return;
+  const { w, h } = paneSize();
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.clip();
+  DRAW.items.forEach((it, i) => drawItem(ctx, it, i === DRAW.sel, w, h));
+  if (DRAW.pending) drawItem(ctx, DRAW.pending, true, w, h);
+  ctx.restore();
+}
+// kaydırma / yakınlaştırma / fiyat ekseni sürükleme olaylarının hepsini yakalamak için her karede ucuz bir imza kontrolü
+(function loop() {
+  requestAnimationFrame(loop);
+  if (!DRAW.main || $("#tab-analiz").classList.contains("hidden")) return;
+  const r = DRAW.main.timeScale().getVisibleLogicalRange();
+  const el = $("#chart-main");
+  const sig = [r && r.from, r && r.to, Y(DRAW.refP), Y(DRAW.refP * 1.1), el.clientWidth, el.clientHeight].join("|");
+  if (sig !== DRAW.sig || DRAW.dirty) { DRAW.sig = sig; DRAW.dirty = false; render(); }
+})();
+
+// --- fare / dokunmatik ---
+function distSeg(p, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y, L = dx * dx + dy * dy;
+  const k = L ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / L)) : 0;
+  return Math.hypot(p.x - a.x - k * dx, p.y - a.y - k * dy);
+}
+function hit(x, y) {
+  const p = { x, y }, { w, h } = paneSize();
+  for (let i = DRAW.items.length - 1; i >= 0; i--) {
+    const it = DRAW.items[i], P = pts(it);
+    if (P.some((q) => q.x == null || q.y == null)) continue;
+    const [a, b] = P;
+    if (it.type === "hline") { if (Math.abs(y - a.y) < 6) return { i, k: -1 }; continue; }
+    if (it.type === "vline") { if (Math.abs(x - a.x) < 6) return { i, k: -1 }; continue; }
+    for (let k = 0; k < P.length; k++) if (Math.hypot(x - P[k].x, y - P[k].y) < 9) return { i, k };
+    const inBox = x >= Math.min(a.x, b.x) - 4 && x <= Math.max(a.x, b.x) + 4 && y >= Math.min(a.y, b.y) - 4 && y <= Math.max(a.y, b.y) + 4;
+    if (it.type === "trend" && distSeg(p, a, b) < 6) return { i, k: -1 };
+    if (it.type === "ray" && distSeg(p, a, rayEnd(a, b, w, h)) < 6) return { i, k: -1 };
+    if ((it.type === "rect" || it.type === "measure") && inBox) return { i, k: -1 };
+    if (it.type === "fib" && x >= Math.min(a.x, b.x) && x <= Math.max(a.x, b.x, Math.min(a.x, b.x) + 40)) {
+      const p0 = it.pts[0].p, p1 = it.pts[1].p;
+      if (FIB.some((f) => Math.abs(Y(p1 + (p0 - p1) * f) - y) < 6)) return { i, k: -1 };
+    }
+  }
+  return null;
+}
+function local(e) {
+  const r = $("#chart-main").getBoundingClientRect();
+  return { x: e.clientX - r.left, y: e.clientY - r.top };
+}
+function commitPending() {
+  DRAW.items.push(DRAW.pending);
+  DRAW.sel = DRAW.items.length - 1;
+  DRAW.pending = null;
+  saveDrawings();
+  setTool("cursor");
+}
+const wrap = $("#chart-wrap");
+wrap.addEventListener("pointerdown", (e) => {
+  if (!DRAW.main || (e.pointerType === "mouse" && e.button !== 0)) return;
+  const { x, y } = local(e), { w, h } = paneSize();
+  if (x < 0 || y < 0 || x > w || y > h) return;  // eksenler: grafik kendisi ölçeklesin
+  if (DRAW.tool !== "cursor") {
+    DRAW.block = true;
+    const q = pointAt(x, y);
+    if (!q) return;
+    if (ONE_POINT.has(DRAW.tool)) { DRAW.pending = { type: DRAW.tool, color: DRAW.color, pts: [q] }; commitPending(); return; }
+    if (!DRAW.pending) { DRAW.pending = { type: DRAW.tool, color: DRAW.color, pts: [q, { ...q }] }; DRAW.downAt = { x, y }; }
+    else { DRAW.pending.pts[1] = q; commitPending(); }
+    DRAW.dirty = true;
+    return;
+  }
+  const hh = hit(x, y);
+  if (!hh) { if (DRAW.sel !== -1) { DRAW.sel = -1; DRAW.dirty = true; } return; }  // boş yer: grafik kaysın
+  DRAW.sel = hh.i;
+  DRAW.block = true;
+  const l = DRAW.main.timeScale().coordinateToLogical(x), p = DRAW.series.coordinateToPrice(y);
+  DRAW.drag = { ...hh, l, p, orig: DRAW.items[hh.i].pts.map((q) => ({ ...q })) };
+  DRAW.dirty = true;
+}, true);
+// grafik kütüphanesi fare/dokunma olaylarını dinliyor: çizim yaparken veya çizim sürüklerken ona ulaşmasın (grafik kaymasın)
+["mousedown", "touchstart"].forEach((ev) => wrap.addEventListener(ev, (e) => { if (DRAW.block) e.stopPropagation(); }, true));
+window.addEventListener("pointermove", (e) => {
+  if (!DRAW.main) return;
+  const { x, y } = local(e);
+  if (DRAW.pending) {
+    const q = pointAt(x, y);
+    if (q) { DRAW.pending.pts[1] = q; DRAW.dirty = true; }
+    return;
+  }
+  if (DRAW.drag) {
+    const g = DRAW.drag, it = DRAW.items[g.i];
+    if (g.k >= 0) {
+      const q = pointAt(x, y);
+      if (q) it.pts[g.k] = q;
+    } else {
+      const l = DRAW.main.timeScale().coordinateToLogical(x), p = DRAW.series.coordinateToPrice(y);
+      if (l == null || p == null) return;
+      const dl = Math.round(l - g.l), dp = p - g.p;
+      it.pts = g.orig.map((o) => ({ t: l2t(Math.round(t2l(o.t)) + dl), p: o.p + dp }));
+    }
+    DRAW.dirty = true;
+    return;
+  }
+  if (DRAW.tool === "cursor" && e.target.closest && e.target.closest("#chart-wrap")) {
+    const hh = hit(x, y);
+    wrap.style.cursor = hh ? (hh.k >= 0 ? "grab" : "move") : "";
+  }
+});
+window.addEventListener("pointerup", (e) => {
+  if (DRAW.drag) { DRAW.drag = null; saveDrawings(); }
+  else if (DRAW.pending && DRAW.downAt) {
+    // basılı tutup sürükleyerek çizim: bırakınca biter; tek tıkta ikinci tık beklenir
+    const { x, y } = local(e);
+    if (Math.hypot(x - DRAW.downAt.x, y - DRAW.downAt.y) > 6) commitPending();
+  }
+  DRAW.downAt = null;
+  DRAW.block = false;
+});
+document.addEventListener("keydown", (e) => {
+  if ($("#tab-analiz").classList.contains("hidden") || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+  if ((e.key === "Delete" || e.key === "Backspace") && DRAW.sel >= 0) { e.preventDefault(); deleteSelected(); }
+  else if (e.key === "Escape") { DRAW.sel = -1; setTool("cursor"); }
+});
 
 function checkList(items) {
   return `<ul class="list">${items.map((x) => `<li><span class="ico">${x.info ? (x.ok ? "💪" : "🐢") : x.ok ? "✅" : x.required ? "❌" : "▫️"}</span>
@@ -381,9 +745,9 @@ async function loadSim() {
       <div class="stat"><div class="k">Kapanan işlem</div><div class="v">${s.n_trades} <span class="small muted">(${s.wins} kazanan)</span></div></div>
     </div></div>`;
   h += `<div class="card"><h3>📂 Açık pozisyonlar (${s.positions.length}/${s.slots})</h3><div class="table-wrap"><table><thead><tr><th>Sembol</th><th>Tür</th>
-    <th class="r">Giriş</th><th class="r">Fiyat</th><th class="r">K/Z</th><th class="r">Stop</th><th class="r">Gün</th></tr></thead><tbody>
-    ${s.positions.map((p) => `<tr><td><b>${esc(p.symbol)}</b>${p.opened ? `<div class="muted small">${p.late ? '<span title="Bot kapalıyken gerçekleşti; bot açılınca bot açıkmış gibi geriye dönük işlendi">⏪</span> ' : ""}alış ${esc(p.opened)}</div>` : ""}</td><td>${esc(p.kind)}</td><td class="r">${num(p.entry)}</td><td class="r">${num(p.last)}</td>
-      <td class="r">${pct(p.ret_pct)}</td><td class="r">${num(p.stop)}</td><td class="r">${p.days}</td></tr>`).join("") || `<tr><td colspan="7" class="empty">Açık pozisyon yok.</td></tr>`}
+    <th class="r" title="Bu pozisyona ayrılan bakiye (komisyon dahil)">Tutar</th><th class="r">Giriş</th><th class="r">Fiyat</th><th class="r">K/Z</th><th class="r">Stop</th><th class="r">Gün</th></tr></thead><tbody>
+    ${s.positions.map((p) => `<tr><td><b>${esc(p.symbol)}</b>${p.opened ? `<div class="muted small">${p.late ? '<span title="Bot kapalıyken gerçekleşti; bot açılınca bot açıkmış gibi geriye dönük işlendi">⏪</span> ' : ""}alış ${esc(p.opened)}</div>` : ""}</td><td>${esc(p.kind)}</td><td class="r"><b>${num(p.cost, 0)}${u}</b></td><td class="r">${num(p.entry)}</td><td class="r">${num(p.last)}</td>
+      <td class="r">${pct(p.ret_pct)}</td><td class="r">${num(p.stop)}</td><td class="r">${p.days}</td></tr>`).join("") || `<tr><td colspan="8" class="empty">Açık pozisyon yok.</td></tr>`}
     </tbody></table></div><p class="muted small">Son tarama: ${esc(Object.entries(s.last_scan).map(([k, v]) => k + " " + v).join(" · ") || "ilk tarama birkaç dakika içinde")}</p></div>`;
   h += `<div class="card"><h3>📜 Kapanan işlemler</h3><div class="table-wrap"><table><thead><tr><th>Sembol</th><th>Açılış</th><th>Kapanış</th>
     <th class="r">Giriş</th><th class="r">Çıkış</th><th class="r">Sonuç</th><th>Neden</th></tr></thead><tbody>

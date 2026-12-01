@@ -91,13 +91,45 @@
         <div id="an-regime" class="small" style="margin-top:6px"></div>
       </div>
       <div class="card">
+        <div class="chart-toolbar">
+          <div class="seg" id="tf-bar" role="group" aria-label="Zaman dilimi">
+            <button data-tf="15m" title="15 dakikalık mumlar">15dk</button>
+            <button data-tf="1h" title="1 saatlik mumlar">1S</button>
+            <button data-tf="4h" title="4 saatlik mumlar">4S</button>
+            <button data-tf="1d" class="active" title="Günlük mumlar">G</button>
+            <button data-tf="1w" title="Haftalık mumlar">H</button>
+          </div>
+          <div class="seg" id="draw-bar" role="group" aria-label="Çizim araçları">
+            <button data-tool="cursor" class="active" title="İmleç: kaydır / yakınlaştır, çizimi seç ve sürükle (Esc)">✥</button>
+            <button data-tool="trend" title="Trend çizgisi (iki nokta)">╱</button>
+            <button data-tool="ray" title="Işın: ikinci noktadan sonsuza uzar">↗</button>
+            <button data-tool="hline" title="Yatay çizgi (tek tık)">―</button>
+            <button data-tool="vline" title="Dikey çizgi (tek tık)">│</button>
+            <button data-tool="rect" title="Dikdörtgen / bölge">▭</button>
+            <button data-tool="fib" title="Fibonacci geri çekilme">𝐅</button>
+            <button data-tool="measure" title="Ölç: % değişim ve mum sayısı">⇕</button>
+          </div>
+          <div class="seg" id="draw-colors" role="group" aria-label="Çizim rengi">
+            <button data-color="#facc15" class="active" title="Sarı"><i style="background:#facc15"></i></button>
+            <button data-color="#60a5fa" title="Mavi"><i style="background:#60a5fa"></i></button>
+            <button data-color="#34d399" title="Yeşil"><i style="background:#34d399"></i></button>
+            <button data-color="#f87171" title="Kırmızı"><i style="background:#f87171"></i></button>
+            <button data-color="#e5e7eb" title="Beyaz"><i style="background:#e5e7eb"></i></button>
+          </div>
+          <div class="seg">
+            <button id="draw-magnet" title="Mıknatıs: noktaları mumun açılış/yüksek/düşük/kapanışına yapıştırır">🧲</button>
+            <button id="draw-del" title="Seçili çizimi sil (Delete)">⌫</button>
+            <button id="draw-clear" title="Bu sembolün tüm çizimlerini sil">🗑</button>
+          </div>
+          <span class="muted small" id="tf-info"></span>
+        </div>
         <div class="legend" id="an-legend">
           <span><i style="background:var(--ma20)"></i>MA20</span><span><i style="background:var(--ma50)"></i>MA50</span>
           <span><i style="background:var(--ma200)"></i>MA200</span><span><i style="background:var(--muted)"></i>Bollinger</span>
           <span><i style="background:var(--up)"></i>Destek</span><span><i style="background:var(--down)"></i>Direnç</span>
           <span><i style="background:var(--warn)"></i>Stop</span>
         </div>
-        <div id="chart-main" class="chart"></div>
+        <div class="chart-wrap" id="chart-wrap"><div id="chart-main" class="chart"></div><canvas id="draw-layer"></canvas></div>
         <div class="muted small" style="margin-top:6px">RSI (14) · 30/70</div>
         <div id="chart-rsi" class="chart"></div>
         <div class="muted small" style="margin-top:6px">MACD histogramı</div>

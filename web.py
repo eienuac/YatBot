@@ -31,7 +31,7 @@ import paper
 import positions
 import scanner
 import strategy
-from data import MarketData, closed_day, closed_only, display, unit
+from data import MarketData, _to_4h, closed_day, closed_only, display, to_weekly, unit
 from indicators import bollinger_series, macd_series, rsi_series, sma_series
 from storage import Store
 
@@ -117,6 +117,52 @@ def _series(times, vals):
     return [{"time": t, "value": round(v, 6)} for t, v in zip(times, vals) if v is not None]
 
 
+# grafik zaman dilimleri: (veri aralığı, mum sayısı)
+CHART_TF = {"15m": ("15m", 1000), "1h": ("1h", 1500), "4h": ("4h", 1000), "1d": ("1d", 1000), "1w": ("1w", 0)}
+
+
+def _local_ts(ts):
+    """Grafik kütüphanesi saatleri UTC gösterir; İstanbul saatiyle görünsün diye kaydırılmış zaman damgası."""
+    try:
+        off = datetime.fromtimestamp(ts, TZ).utcoffset().total_seconds()
+    except (OSError, OverflowError, ValueError):  # Windows 1970 öncesini çeviremez (test verisi)
+        off = 3 * 3600
+    return int(ts + off)
+
+
+def _chart_candles(market, symbol, tf):
+    if tf == "1w":
+        if market == "crypto":
+            try:
+                c = data.candles(market, symbol, "1w", 500)
+                if c["c"]:
+                    return c
+            except Exception:
+                pass
+        return to_weekly(data.candles(market, symbol, "1d", 1300))
+    if tf == "4h" and market == "bist":
+        # BIST seansı 10:00-18:00: 4 saatlik mumlar 10:00 ve 14:00'te başlasın (TradingView gibi)
+        return _to_4h(data.candles(market, symbol, "1h", 1500), offset=7 * 3600)
+    interval, n = CHART_TF[tf]
+    return data.candles(market, symbol, interval, n)
+
+
+def _chart_json(c):
+    """Mumlar + göstergeler (her zaman dilimi için aynı biçim)."""
+    t = [_local_ts(x) for x in c["t"]]
+    cl = c["c"]
+    _, bu, bl = bollinger_series(cl)
+    return {
+        "candles": [{"time": a, "open": o, "high": h, "low": l, "close": x}
+                    for a, o, h, l, x in zip(t, c["o"], c["h"], c["l"], cl)],
+        "volume": [{"time": a, "value": v, "up": x >= o} for a, v, x, o in zip(t, c["v"], cl, c["o"])],
+        "ma20": _series(t, sma_series(cl, 20)), "ma50": _series(t, sma_series(cl, 50)),
+        "ma200": _series(t, sma_series(cl, 200)),
+        "bb_up": _series(t, bu), "bb_lo": _series(t, bl),
+        "rsi": _series(t, rsi_series(cl)), "macd": _series(t, macd_series(cl)[2]),
+    }
+
+
 def _checks(items):
     return [{"name": x.name, "ok": x.ok, "detail": x.detail, "required": x.required, "info": x.info}
             for x in items]
@@ -192,13 +238,10 @@ def api_analyze(q: str):
         st, bo = strategy.Setup("veri", d1["c"][-1]), strategy.Breakout(False, d1["c"][-1], None, [], None)
         sh = bo
     sup, res = strategy.levels(d1, n=4)
-    t = [_day(x) for x in d1["t"]]
-    cl = d1["c"]
-    _, bu, bl = bollinger_series(cl)
     try:
         price = data.price(market, symbol)
     except Exception:
-        price = cl[-1]
+        price = d1["c"][-1]
     report, _ = analysis.report(data, market, symbol)
     return {
         "symbol": display(symbol), "full": symbol, "market": market, "unit": unit(market, symbol),
@@ -212,17 +255,26 @@ def api_analyze(q: str):
         "momentum": _mom_json(st.mom or bo.mom, market),
         "decided": closed_day(market, d1), "open_candle": len(dc["t"]) < len(d1["t"]),
         "report": report,
-        "candles": [{"time": a, "open": o, "high": h, "low": l, "close": x}
-                    for a, o, h, l, x in zip(t, d1["o"], d1["h"], d1["l"], cl)],
-        "volume": [{"time": a, "value": v, "up": x >= o} for a, v, x, o in zip(t, d1["v"], cl, d1["o"])],
-        "ma20": _series(t, sma_series(cl, 20)), "ma50": _series(t, sma_series(cl, 50)),
-        "ma200": _series(t, sma_series(cl, 200)),
-        "bb_up": _series(t, bu), "bb_lo": _series(t, bl),
-        "rsi": _series(t, rsi_series(cl)), "macd": _series(t, macd_series(cl)[2]),
+        **_chart_json(d1), "tf": "1d",
         "trail_atr": strategy.TRAIL_ATR,
         "news": _news_json(news.cached(store, symbol)),
         "news_enabled": news.enabled(),
     }
+
+
+@app.get("/api/chart")
+def api_chart(q: str, tf: str = "1d"):
+    """Analiz grafiği için başka zaman dilimi: 15m, 1h, 4h, 1d, 1w."""
+    if tf not in CHART_TF:
+        raise HTTPException(400, "Zaman dilimi: " + ", ".join(CHART_TF))
+    market, symbol = _resolve(q)
+    try:
+        c = _chart_candles(market, symbol, tf)
+    except Exception as e:
+        raise HTTPException(502, f"Veri alınamadı: {e}")
+    if len(c["c"]) < 2:
+        raise HTTPException(400, "Bu zaman diliminde yeterli veri yok.")
+    return {"symbol": display(symbol), "tf": tf, **_chart_json(c)}
 
 
 def _mom_json(m, market):
@@ -391,7 +443,7 @@ def _sim_json(s):
             "equity": eq, "cash": s["cash"], "ret_pct": (eq / s["start_cash"] - 1) * 100, "bench": bench,
             "last_scan": s["last_scan"], "slots": paper.SLOTS,
             "updated": datetime.fromtimestamp(s["last_tick"], TZ).strftime("%d.%m %H:%M") if s.get("last_tick") else None,
-            "positions": [{"symbol": display(k), "entry": p["entry"], "last": p["last"], "stop": p["stop"],
+            "positions": [{"symbol": display(k), "entry": p["entry"], "last": p["last"], "stop": p["stop"], "cost": p["cost"],
                            "days": p["days"], "kind": p["kind"], "opened": p.get("opened_str"), "late": p.get("late", False),
                            "ret_pct": (p["qty"] * p["last"] * paper._factor(s, p["market"]) * (1 - paper.FEE) / p["cost"] - 1) * 100}
                           for k, p in s["positions"].items()],

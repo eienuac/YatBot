@@ -173,7 +173,11 @@ class MarketData:
             return {"t": [r[0] / 1000 for r in rows], "o": [float(r[1]) for r in rows],
                     "h": [float(r[2]) for r in rows], "l": [float(r[3]) for r in rows],
                     "c": [float(r[4]) for r in rows], "v": [float(r[5]) for r in rows]}
-        period = "5y" if interval == "1d" and limit > 500 else None  # backtest için uzun geçmiş
+        period = None
+        if interval == "1d" and limit > 500:
+            period = "5y"    # backtest için uzun geçmiş
+        elif interval == "1h" and limit > 1000:
+            period = "730d"  # web grafiği: Yahoo'nun saatlikte izin verdiği en uzun geçmiş
         return tail(self._yahoo_candles(symbol, interval, period), limit)
 
     def closes(self, market, symbol, interval, limit) -> list[float]:
@@ -211,10 +215,32 @@ def adjust_splits(c: dict, threshold=SPLIT_THRESHOLD) -> dict:
     return c
 
 
-def _to_4h(c: dict) -> dict:
+def _to_4h(c: dict, offset: int = 0) -> dict:
+    """1 saatlikten 4 saatlik mum. offset: mumların başladığı saat (UTC saniye), ör. BIST seansı için 07:00."""
     out = empty_candles()
     for k, t in enumerate(c["t"]):
-        b = t - t % (4 * 3600)
+        b = t - (t - offset) % (4 * 3600)
+        if out["t"] and out["t"][-1] == b:
+            out["h"][-1] = max(out["h"][-1], c["h"][k]); out["l"][-1] = min(out["l"][-1], c["l"][k])
+            out["c"][-1] = c["c"][k]; out["v"][-1] += c["v"][k]
+        else:
+            for key in "tohlcv":
+                out[key].append(b if key == "t" else c[key][k])
+    return out
+
+
+def to_weekly(c: dict) -> dict:
+    """Günlük mumlardan haftalık (Pazartesi başlangıçlı, İstanbul saatine göre) mum üretir."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("Europe/Istanbul")
+    out = empty_candles()
+    for k, t in enumerate(c["t"]):
+        try:
+            d = datetime.fromtimestamp(t, tz)
+            b = (d - timedelta(days=d.weekday())).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        except (OSError, OverflowError, ValueError):  # Windows 1970 öncesi (test verisi)
+            b = t - (t + 3 * 86400) % (7 * 86400)
         if out["t"] and out["t"][-1] == b:
             out["h"][-1] = max(out["h"][-1], c["h"][k]); out["l"][-1] = min(out["l"][-1], c["l"][k])
             out["c"][-1] = c["c"][k]; out["v"][-1] += c["v"][k]

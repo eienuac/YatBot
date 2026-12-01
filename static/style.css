@@ -178,7 +178,21 @@ tbody tr.click:hover { background: rgba(168, 85, 247, .08); }
 
 /* ---------- grafik ---------- */
 .chart { width: 100%; }
-#chart-main { height: 420px; }
+#chart-main { height: 480px; }
+.chart-wrap { position: relative; margin-top: 8px; }
+.chart-wrap.drawing { cursor: crosshair; }
+#draw-layer { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 3; }
+.chart-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 10px; overflow: hidden; }
+.seg button {
+  border: 0; border-radius: 0; background: transparent; color: var(--muted); min-height: 32px; min-width: 34px;
+  padding: 4px 9px; font-size: 13px; line-height: 1;
+}
+.seg button + button { border-left: 1px solid var(--border); }
+.seg button:hover { background: var(--surface-2); color: var(--text); }
+.seg button.active { background: var(--info-bg); color: var(--accent-soft); }
+.seg button i { display: inline-block; width: 13px; height: 13px; border-radius: 50%; vertical-align: middle; }
+.seg button.active i { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3px currentColor; }
 #chart-rsi, #chart-macd { height: 110px; }
 #chart-bt { height: 320px; }
 .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted); }
@@ -217,7 +231,8 @@ body.login { display: grid; place-items: center; min-height: 100vh; padding: 16p
 
 @media (max-width: 640px) {
   main { padding: 12px 12px 32px; }
-  #chart-main { height: 320px; }
+  #chart-main { height: 360px; }
+  .seg button { min-width: 30px; padding: 4px 7px; }
   .stat .v { font-size: 18px; }
   th, td { padding: 7px 8px; }
 }

@@ -113,6 +113,29 @@ def test_sim_api(client):
     assert [x["id"] for x in client.get("/api/sim").json()["sims"]] == ["orta"]
 
 
+def test_chart_timeframes(client):
+    for q in ("THYAO", "BTC"):
+        for tf in ("1h", "4h", "1w"):
+            r = client.get(f"/api/chart?q={q}&tf={tf}")
+            assert r.status_code == 200, (q, tf, r.text)
+            j = r.json()
+            times = [x["time"] for x in j["candles"]]
+            assert j["tf"] == tf and len(times) > 1 and times == sorted(times) and len(set(times)) == len(times)
+            assert len(j["volume"]) == len(times) and "rsi" in j and "ma20" in j
+    w = client.get("/api/chart?q=THYAO&tf=1w").json()["candles"]
+    assert len(w) < 80  # 400 günlük mum -> ~58 hafta
+    assert client.get("/api/chart?q=THYAO&tf=3m").status_code == 400
+
+
+def test_sim_positions_show_cost(client):
+    import paper
+    s = paper.start(web.store, web.data, 50000, "uzun", "bist")
+    paper._buy(s, {"market": "bist", "symbol": "THYAO.IS", "kind": "geri", "stop": 90.0, "day": 0}, 100.0, 0, [])
+    paper.save(web.store, s)
+    p = client.get("/api/sim").json()["sims"][0]["positions"][0]
+    assert p["cost"] > 0
+
+
 def test_analyze_has_short(client):
     r = client.get("/api/analyze?q=THYAO").json()
     assert "short" in r and isinstance(r["short"]["checks"], list)
