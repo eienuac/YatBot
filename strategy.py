@@ -348,8 +348,16 @@ def fake_breakout_at(P: Prepared, i: int, days: int = 3):
     return None
 
 
+LIMIT_UP = 0.095   # BIST günlük fiyat sınırı ~%10: bu kadar yükselişle kapanan gün "tavan" sayılır
+
+
 def warnings_at(P: Prepared, i: int) -> list:
     out = []
+    cl = P.c["c"]
+    if i > 0 and cl[i - 1] and cl[i] / cl[i - 1] - 1 >= LIMIT_UP:
+        out.append(f"⚠️ Gün %{(cl[i] / cl[i - 1] - 1) * 100:+.1f} ile kapandı (BIST'te tavan olabilir): sinyal kapanıştan "
+                   "sonra görülür, en erken ertesi gün açılışında alınır. Tavandan kapanan hisse genelde yukarı boşlukla "
+                   "açılır veya hiç alınamaz; giriş fiyatı yükselir, stopa göre risk büyür. Testlerde giriş ertesi gün açılışıdır.")
     r = fake_breakout_at(P, i)
     if r is not None:
         out.append(f"⚠️ Sahte kırılım: son 3 günde {fmt(r)} seviyesi kırıldı ama fiyat tekrar altına döndü "
@@ -421,7 +429,7 @@ def format_short(name, u, b: Breakout, live_price=None, mom_warn=True) -> str:
         out += ["", "📐 Kurallara göre plan",
                 f"Başlangıç stopu: {fmt(b.stop)}{u} (%{(b.stop / b.price - 1) * 100:+.1f}, kapanış − {SHORT_TRAIL_ATR:g} ATR)",
                 f"Çıkış: iz süren stop {SHORT_TRAIL_ATR:g} ATR · en fazla {SHORT_MAX_HOLD} işlem günü",
-                "Aldıysan /pozisyon ile ekleyebilirsin (uzun vade stop kuralını kullanır)."]
+                f"Aldıysan /pozisyon {name.split()[0]} FİYAT kisa ile ekle: {SHORT_TRAIL_ATR:g} ATR iz stop ve {SHORT_MAX_HOLD} gün kuralı uygulanır."]
     out += ["", f"➡️ Fiyat: {fmt(live_price or b.price)}{u}",
             "ℹ️ 3 yıllık testte (BIST + kripto) kazanma ~%40, kazançlar kayıplardan büyük. "
             "Kazanma oranı düşük: arka arkaya stoplar normal.",
@@ -455,7 +463,7 @@ def format_breakout(name, u, b: Breakout, live_price=None, mom_warn=True) -> str
         out += ["", "📐 Kurallara göre plan",
                 f"Başlangıç stopu: {fmt(b.stop)}{u} (%{(b.stop / b.price - 1) * 100:+.1f}, kapanış − {BO_STOP_ATR:g} ATR)",
                 f"Çıkış: iz süren stop · en yüksek kapanışın {TRAIL_ATR:g} ATR altı",
-                "Aldıysan /pozisyon ile ekle."]
+                f"Aldıysan /pozisyon {name.split()[0]} FİYAT kirilim ile ekle."]
     out += ["", f"➡️ Fiyat: {fmt(live_price or b.price)}{u}",
             "ℹ️ Kırılım sadece yükselen trendde test edildi (4 yılda kazanma ~%43). "
             "Yatay/karışık grafiklerde zarar ettirdi.",

@@ -1,10 +1,12 @@
 """Geçmiş veride test.
 
 1) Strateji testi: /alim kurallarının 'uygun' dediği her günde alım yapılmış gibi
-   işlem simüle edilir: giriş = o günün kapanışı, çıkış = iz süren stop veya süre dolumu.
-2) Koşul testi: /kosul koşulları her oluştuğunda fiyatın 5/10/20 gün sonra ne yaptığı.
+   işlem simüle edilir: giriş = ERTESİ GÜNÜN AÇILIŞI, çıkış = iz süren stop veya süre dolumu.
+2) Koşul testi: /kosul koşulları her oluştuğunda fiyatın 5/10/20 gün sonra ne yaptığı (ertesi gün açılışından).
 
-İleriye bakma yok: i. günün kararı sadece i. güne kadarki veriyle verilir."""
+İleriye bakma yok: i. günün kararı sadece i. güne kadarki veriyle verilir. Sinyal ancak gün kapandıktan
+sonra görülebildiği için (BIST verisi ayrıca ~15 dk gecikmeli) o günün kapanışından almak mümkün değildir;
+en erken ertesi günün açılışında alınır. Açılış stopun altındaysa işleme girilmez."""
 import re
 from datetime import datetime
 
@@ -43,28 +45,33 @@ def simulate(c, exit_mode="iz", bench=None, max_hold=None, kind="geri", market_f
         if not ok or not stop0 or stop0 >= cl[i]:
             i += 1
             continue
-        entry = cl[i]
+        e = i + 1                      # giriş günü: sinyalden sonraki gün, açılıştan
+        entry = o[e]
+        if entry <= stop0:             # açılış stopun altında (aşağı boşluk): alınmaz
+            i += 1
+            continue
         stop, hi_close = stop0, entry
         target = tgt0 or entry + 2 * (entry - stop0)  # sabit modda üstte direnç yoksa 2R
-        exit_price, reason, j = None, None, i
-        for j in range(i + 1, min(i + 1 + max_hold, n)):
+        exit_price, reason, j = None, None, e
+        for j in range(e, min(e + max_hold, n)):
             if l[j] <= stop:  # aynı mumda ikisi de olursa temkinli olup stop sayılır
-                exit_price = min(stop, o[j])
+                # giriş günü açılıştan alındı (açılış > stop), stopa sonra değdi → stop fiyatı
+                exit_price = stop if j == e else min(stop, o[j])
                 reason = "stop" if stop <= stop0 else "iz stop"
                 break
             if exit_mode == "sabit" and h[j] >= target:
-                exit_price, reason = max(target, o[j]), "hedef"
+                exit_price, reason = (target if j == e else max(target, o[j])), "hedef"
                 break
             if exit_mode == "iz" and P.atr[j] is not None:  # gün sonu güncelleme, ertesi gün geçerli
                 hi_close = max(hi_close, cl[j])
                 stop = max(stop, hi_close - trail * P.atr[j])
         if exit_price is None:
             exit_price = cl[j]
-            reason = "açık" if j == n - 1 and j - i < max_hold else "süre"
+            reason = "açık" if j == n - 1 and j - e + 1 < max_hold else "süre"
         ret = exit_price / entry - 1 - (COMMISSION if reason != "açık" else 0)
         trades.append({"i": i, "j": j, "entry": entry, "exit": exit_price, "reason": reason,
                        "ret": ret, "r": (exit_price - entry) / (entry - stop0),
-                       "date": _date(c["t"][i]), "days": j - i, "stop": stop})
+                       "date": _date(c["t"][i]), "days": j - e + 1, "stop": stop})
         i = j + 1  # pozisyon kapanmadan yeni işleme girme
     return trades
 
@@ -117,7 +124,7 @@ def strategy_report(name, c, bench=None, market_filter=False) -> str:
     bh = (cl[end] / cl[start] - 1) * 100
     out = [f"🧪 {name} · strateji backtest",
            f"Dönem: {_date(c['t'][start])} – {_date(c['t'][end])} ({end - start} mum) · al-ve-tut %{bh:+.1f}",
-           f"Giriş kapanışta · çıkış iz süren stop ({strategy.TRAIL_ATR:g} ATR), en fazla {strategy.MAX_HOLD} gün · "
+           f"Giriş sinyalden sonraki gün açılışta · çıkış iz süren stop ({strategy.TRAIL_ATR:g} ATR), en fazla {strategy.MAX_HOLD} gün · "
            f"komisyon %{COMMISSION * 100:g}", ""]
     pull = simulate(c, "iz", bench, kind="geri", market_filter=market_filter)
     compare = None
@@ -179,10 +186,11 @@ def conditions_report(name, c, conds) -> str:
     if not signals:
         out.append("Bu dönemde koşul hiç oluşmadı.")
         return "\n".join(out + _caveats(0))
-    out.append("Sinyalden sonra fiyat ne yaptı? (rastgele bir günle karşılaştırmalı)")
-    for hz in HORIZONS:
-        rets = [cl[i + hz] / cl[i] - 1 for i in signals if i + hz < len(cl)]
-        base = [cl[i + hz] / cl[i] - 1 for i in range(warm, len(cl) - hz)]
+    out.append("Sinyalden sonra fiyat ne yaptı? (ertesi gün açılışından alınsaydı; rastgele bir günle karşılaştırmalı)")
+    op = c["o"]
+    for hz in HORIZONS:   # giriş i+1 açılışı, çıkış i+hz kapanışı (sinyal günü kapanışından alınamaz)
+        rets = [cl[i + hz] / op[i + 1] - 1 for i in signals if i + hz < len(cl) and op[i + 1]]
+        base = [cl[i + hz] / op[i + 1] - 1 for i in range(warm, len(cl) - hz) if op[i + 1]]
         if not rets:
             continue
         up = sum(r > 0 for r in rets) / len(rets) * 100
@@ -193,7 +201,8 @@ def conditions_report(name, c, conds) -> str:
     out += ["", "Son sinyaller:"]
     for i in signals[-6:]:
         hz = 20
-        after = f"20g sonra %{(cl[i + hz] / cl[i] - 1) * 100:+.1f}" if i + hz < len(cl) else "20 gün dolmadı"
+        after = (f"20g sonra %{(cl[i + hz] / op[i + 1] - 1) * 100:+.1f}" if i + hz < len(cl) and op[i + 1]
+                 else "20 gün dolmadı")
         out.append(f"• {_date(c['t'][i])} · {fmt(cl[i])} → {after}")
     out += _caveats(len(signals))
     return "\n".join(out)

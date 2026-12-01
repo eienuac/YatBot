@@ -195,3 +195,38 @@ def test_weak_close_warning():
     c["v"][-1] = 3000.0
     b = strategy.evaluate_breakout(c)
     assert b.ok and any("zayıf kapandı" in w for w in b.warn)
+
+
+def _gapped():
+    """Açılışlar önceki kapanıştan %0.3 yukarıda: kapanıştan mı açılıştan mı alındığı ayırt edilsin."""
+    c = make_candles(wavy_uptrend(600))
+    c["o"] = [c["o"][0]] + [x * 1.003 for x in c["c"][:-1]]
+    c["h"] = [max(h, o) for h, o in zip(c["h"], c["o"])]
+    return c
+
+
+def test_backtest_enters_at_next_days_open():
+    """Sinyal kapanıştan sonra görülür: giriş sinyal gününün kapanışı değil, ertesi günün açılışı."""
+    c = _gapped()
+    trades = backtest.simulate(c, "iz")
+    assert trades
+    for t in trades:
+        assert t["entry"] == c["o"][t["i"] + 1] and t["entry"] != c["c"][t["i"]]
+        assert t["days"] >= 1
+
+
+def test_backtest_skips_gap_below_stop():
+    c = _gapped()
+    base = backtest.simulate(c, "iz")
+    assert base
+    i = base[0]["i"]
+    c["o"][i + 1] = 1.0                                   # ertesi gün stopun çok altında açıldı
+    assert all(t["i"] != i for t in backtest.simulate(c, "iz"))
+
+
+def test_limit_up_warning():
+    closes = wavy_uptrend(300)
+    closes[-1] = closes[-2] * 1.10                        # tavan
+    P = strategy.Prepared(make_candles(closes))
+    assert any("tavan" in w for w in strategy.warnings_at(P, len(closes) - 1))
+    assert not any("tavan" in w for w in strategy.warnings_at(P, len(closes) - 2))

@@ -1,7 +1,9 @@
 """Simülasyon (kağıt üzerinde işlem): sanal bakiye ile botun sinyallerini otomatik alıp satar.
 
 Gerçek para / borsa hesabı yoktur. Kurallar backtest ile aynıdır:
-- Giriş: her gün mumlar kapanınca (BIST ~18:30, kripto 03:00) tarama; sinyal veren sembol güncel fiyattan alınır.
+- Giriş: her gün mumlar kapanınca (BIST ~18:30, kripto 03:00) tarama. Sinyal ancak kapanıştan sonra görülür:
+  BIST'te o saatte borsa kapalıdır → alım EMRİ verilir, ertesi işlem gününün AÇILIŞINDAN (10:00) doldurulur;
+  açılış stopun altındaysa alınmaz. Kripto 7/24 açık: kapanıştan hemen sonra güncel fiyattan (= yeni günün açılışı).
 - Boyut: risk %1 (stop olursa bakiyenin %1'i), en fazla bakiyenin 1/5'i, en fazla 5 pozisyon.
 - Çıkış: güncel fiyat stopa gelince satılır; stop her gün kapanıştan sonra iz süren kuralla yükselir;
   en fazla N işlem günü sonra kapanışta satılır.
@@ -191,7 +193,7 @@ def _sell(s, sym, price, reason, when, out, now=None):
 
 
 def _buy(s, cand, price, when, out, now=None):
-    """when: alışın gerçekleştiği an (sinyal günü kapanışı). out: [(an, mesaj)]."""
+    """when: alışın gerçekleştiği an (BIST: ertesi gün açılışı · kripto: kapanıştan hemen sonra). out: [(an, mesaj)]."""
     now = when if now is None else now
     late = now - when >= LATE
     market, sym, kind, stop = cand["market"], cand["symbol"], cand["kind"], cand["stop"]
@@ -415,6 +417,56 @@ def _advance(s, memo, upto, cfg, now, out):
                 break
 
 
+OPEN_DELAY = 900       # BIST açılış fiyatı ~15 dk gecikmeli gelir
+ORDER_MAX_DAYS = 7     # bu kadar günde dolmayan emir (işlem durdurma vb.) iptal edilir
+
+
+def _open_ts(c, j):
+    """BIST'te j. günün açılış anı (10:00)."""
+    return datetime.fromtimestamp(c["t"][j], pz.TZ).replace(hour=10, minute=0, second=0, microsecond=0).timestamp()
+
+
+def _place_order(s, cand, at, out):
+    """BIST sinyali: borsa kapalı, ertesi işlem günü açılışında alınmak üzere emir."""
+    s.setdefault("orders", []).append({**cand, "placed": at})
+    name = {"kirilim": "🚀 kırılım", "geri": "📉 geri çekilme", "kisa": "⚡ kısa vade"}[cand["kind"]]
+    sig = f" · sinyal kapanışı {fmt(cand['price'])}" if cand.get("price") else ""
+    out.append((at, f"🧪 SİM EMİR · {display(cand['symbol'])} · {name}{sig}\n"
+                    f"Borsa kapalı: bir sonraki işlem günü açılışında alınacak (stop {fmt(cand['stop'])}; "
+                    "açılış stopun altındaysa alınmaz)"))
+
+
+def _fill_orders(s, memo, upto, now, out):
+    """Bekleyen BIST emirlerini, sinyal gününden sonraki ilk işlem gününün açılış fiyatından doldurur
+    (açılış 'upto' anından önce ve verisi gelmişse)."""
+    keep = []
+    for o in s.get("orders", []):
+        try:
+            c = memo.candles(o["market"], o["symbol"], "1d", 200)
+        except Exception:
+            keep.append(o)
+            continue
+        j = next((k for k, t in enumerate(c["t"]) if pz.day_of(t) > o["day"]), None)
+        when = _open_ts(c, j) if j is not None else None
+        if when is None or when + OPEN_DELAY > upto:
+            if upto - o["placed"] > ORDER_MAX_DAYS * 86400:
+                out.append((upto, f"🧪 SİM · {display(o['symbol'])} emri {ORDER_MAX_DAYS} günde dolmadı, iptal edildi"))
+            else:
+                keep.append(o)
+            continue
+        if when < s.get("resume_at", 0):          # simülasyon duraklatılmışken açılış oldu: emir düşer
+            continue
+        if len(s["positions"]) >= SLOTS or o["symbol"] in s["positions"]:
+            continue
+        price = c["o"][j]
+        if not price or price <= o["stop"]:
+            out.append((when, f"{'⏪ ' + _ts(when) + ' · ' if now - when >= LATE else ''}🧪 SİM · "
+                              f"{display(o['symbol'])} alınmadı: açılış {fmt(price)} stopun ({fmt(o['stop'])}) altında"))
+            continue
+        _buy(s, o, float(price), when, out, now)
+    s["orders"] = keep
+
+
 def _close_on(memo, data, market, sym, day):
     try:
         c = memo.candles(market, sym, "1d", REPLAY_MAX_DAYS + 10)
@@ -448,7 +500,8 @@ def tick(store, data, now=None, scan_fn=None, sid=None):
 def _tick_one(store, data, s, now, scan_fn, memo):
     """Tek simülasyonu ilerletir.
     Bot kapalı kaldıysa aradaki süre, bot açıkmış gibi zaman sırasıyla oynatılır:
-    stoplar gerçekleştiği saatte, alımlar sinyal günü kapanışında; mesajlar tek bir ⏪ özetinde gelir."""
+    stoplar gerçekleştiği saatte, BIST alımları sinyalden sonraki günün açılışında (kripto: kapanıştan hemen sonra);
+    mesajlar tek bir ⏪ özetinde gelir."""
     out = []   # (an, mesaj)
     cfg = MODES[s["mode"]]
     _update_fx(s, data, now)
@@ -457,6 +510,7 @@ def _tick_one(store, data, s, now, scan_fn, memo):
     if now - s.get("last_heavy", 0) >= HEAVY_EVERY:
         s["last_heavy"] = now
         for at, market, day in _pending(s, memo, now):
+            _fill_orders(s, memo, at, now, out)           # önceki günün emirleri bu günün açılışında
             _advance(s, memo, at, cfg, now, out)          # o ana kadarki stoplar / süre dolumları
             if at < s.get("resume_at", 0):                # duraklatılmışken kapanan gün: yeni alım yok
                 s["last_scan"][market] = day
@@ -469,19 +523,24 @@ def _tick_one(store, data, s, now, scan_fn, memo):
                 break                                      # bu günü sonra tekrar dene, sırayı bozma
             s["last_scan"][market] = day
             for cand in cands:
-                if len(s["positions"]) >= SLOTS:
+                orders = s.get("orders", [])
+                if len(s["positions"]) + len(orders) >= SLOTS:
                     break
-                if cand["symbol"] in s["positions"]:
+                if cand["symbol"] in s["positions"] or any(o["symbol"] == cand["symbol"] for o in orders):
                     continue
-                try:
+                cand["day"] = day
+                if market == "bist":     # 18:30'da borsa kapalı: ertesi gün açılışında alınır
+                    _place_order(s, cand, at, out)
+                    continue
+                try:                     # kripto 7/24: kapanıştan hemen sonra = yeni günün açılışı
                     if now - at < LATE:      # bot açık: hemen şimdi, güncel fiyattan
                         price = float(data.price(market, cand["symbol"]))
-                    else:                    # bot kapalıydı: o günün kapanışından (bot açık olsa alacağı fiyat)
+                    else:                    # bot kapalıydı (kripto): o günün kapanışı = ertesi günün açılışı (7/24 piyasa)
                         price = cand.get("price") or _close_on(memo, data, market, cand["symbol"], day)
                 except Exception:
                     continue
-                cand["day"] = day
                 _buy(s, cand, float(price), at, out, now)
+        _fill_orders(s, memo, now, now, out)              # bugünün açılışı geldiyse bekleyen emirler
         _advance(s, memo, now, cfg, now, out)             # son taramadan bu yana kapanmış mumlar
 
     # her tur: güncel fiyat stopa geldi mi? (bot açıkken anlık takip)
@@ -502,7 +561,7 @@ def _tick_one(store, data, s, now, scan_fn, memo):
     msgs = []
     if late:
         n_buy = sum("SİM AL" in m for _, m in late)
-        n_sell = len(late) - n_buy
+        n_sell = sum("SİM SAT" in m for _, m in late)
         since = _ts(prev_tick) if prev_tick else _ts(late[0][0])
         head = (f"⏪ Bot kapalıyken geçen süre işlendi ({since} → {_ts(now)}): {n_buy} alım, {n_sell} satış.\n"
                 "Bot açıkmış gibi oynatıldı; her işlem gerçekleştiği tarih ve saatle:\n\n")
@@ -544,6 +603,9 @@ def status_text(store, data, now=None, sid=None):
             val = p["qty"] * p["last"] * _factor(s, p["market"])
             out.append(f"• {display(sym)} · giriş {fmt(p['entry'])} → {fmt(p['last'])} "
                        f"(%{(val * (1 - FEE) / p['cost'] - 1) * 100:+.1f}) · stop {fmt(p['stop'])} · {p['days']} gün")
+    if s.get("orders"):
+        out += ["", "⏳ Bekleyen alım emirleri (sonraki işlem günü açılışında): "
+                + ", ".join(f"{display(o['symbol'])} (stop {fmt(o['stop'])})" for o in s["orders"])]
     tr = s["trades"]
     if tr:
         wins = [t for t in tr if t["pnl"] > 0]
@@ -553,7 +615,8 @@ def status_text(store, data, now=None, sid=None):
     upd = datetime.fromtimestamp(s["last_tick"]).strftime("%d.%m %H:%M") if s.get("last_tick") else "henüz yok"
     out += ["", f"Son tarama (kapanmış gün): {last} · son güncelleme {upd}",
             "💾 Kayıtlıdır: bot kapalıyken geçen süre açılınca bot açıkmış gibi oynatılır "
-            "(stoplar gerçekleştiği saatte, yeni sinyaller o günün kapanışında). ⏪ = sonradan işlendi.",
+            "(stoplar gerçekleştiği saatte; BIST sinyalleri ertesi gün açılışında, kripto kapanıştan hemen sonra alınır). "
+            "⏪ = sonradan işlendi.",
             "ℹ️ Sanal işlemlerdir; gerçek emir gönderilmez. Kayma ve vergi dahil değildir. "
             "BIST fiyatları ~15 dk gecikmeli."]
     save(store, s, must_exist=True)

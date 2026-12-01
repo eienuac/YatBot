@@ -48,6 +48,9 @@ class Position:
     last_sync: float = 0.0
     partial: bool = False       # kısmi kâr bildirimi istendi mi
     partial_done: bool = False  # kısmi kâr bildirimi gönderildi mi
+    opened: float = 0.0         # pozisyonun eklendiği an
+    kind: str = "geri"          # hangi stratejinin kuralıyla takip edilir: geri | kirilim | kisa
+    days: int = 0               # alıştan beri işlenen kapanmış gün sayısı (kısa vadede süre sınırı için)
 
 
 class Store:
@@ -56,9 +59,11 @@ class Store:
         with self._c() as c:
             c.executescript(SCHEMA)
             cols = {r[1] for r in c.execute("PRAGMA table_info(positions)")}
-            for col in ("partial", "partial_done"):  # eski veritabanlarını güncelle
+            for col in ("partial", "partial_done", "days"):  # eski veritabanlarını güncelle
                 if col not in cols:
                     c.execute(f"ALTER TABLE positions ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
+            if "kind" not in cols:
+                c.execute("ALTER TABLE positions ADD COLUMN kind TEXT NOT NULL DEFAULT 'geri'")
 
     def _c(self):
         # Her işlemde yeni bağlantı: bot ve arka plan işi farklı thread'lerde güvenle çalışır
@@ -96,22 +101,23 @@ class Store:
     def add_position(self, p: "Position") -> int:
         with self._c() as c:
             return c.execute(
-                "INSERT INTO positions(market,symbol,entry,initial_stop,stop,high_close,last_day,opened,partial)"
-                " VALUES(?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO positions(market,symbol,entry,initial_stop,stop,high_close,last_day,opened,partial,kind)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (p.market, p.symbol, p.entry, p.initial_stop, p.stop, p.high_close, p.last_day,
-                 time.time(), int(p.partial))).lastrowid
+                 p.opened or time.time(), int(p.partial), p.kind)).lastrowid
 
     def positions(self) -> list["Position"]:
         with self._c() as c:
             rows = c.execute("SELECT id,market,symbol,entry,initial_stop,stop,high_close,last_day,"
-                             "alerted,last_sync,partial,partial_done FROM positions ORDER BY id").fetchall()
-        return [Position(*r[:8], bool(r[8]), r[9], bool(r[10]), bool(r[11])) for r in rows]
+                             "alerted,last_sync,partial,partial_done,opened,kind,days FROM positions ORDER BY id").fetchall()
+        return [Position(*r[:8], bool(r[8]), r[9], bool(r[10]), bool(r[11]), r[12] or 0.0, r[13] or "geri", r[14] or 0)
+                for r in rows]
 
     def save_position(self, p: "Position"):
         with self._c() as c:
-            c.execute("UPDATE positions SET stop=?, high_close=?, last_day=?, alerted=?, last_sync=?, partial_done=?"
-                      " WHERE id=?", (p.stop, p.high_close, p.last_day, int(p.alerted), p.last_sync,
-                                      int(p.partial_done), p.id))
+            c.execute("UPDATE positions SET stop=?, high_close=?, last_day=?, alerted=?, last_sync=?, partial_done=?,"
+                      " days=? WHERE id=?", (p.stop, p.high_close, p.last_day, int(p.alerted), p.last_sync,
+                                             int(p.partial_done), p.days, p.id))
 
     def delete_position(self, pid: int) -> "Position | None":
         p = next((x for x in self.positions() if x.id == pid), None)

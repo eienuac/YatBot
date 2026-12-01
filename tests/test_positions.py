@@ -140,3 +140,58 @@ def test_old_database_migrates(tmp_path):
     s = Store(path)                                               # eski pozisyon silinmeden yeni sütunlar eklenir
     p = s.positions()[0]
     assert p.symbol == "X.IS" and p.partial is False
+
+
+def test_kisa_position_uses_short_rule_and_expires(store):
+    """Kısa vade sinyaliyle alınan pozisyon backtestteki kuralla izlenir: 1.5 ATR stop, en fazla 10 gün."""
+    import strategy
+    f = Fake([100.0] * 30)                                  # ATR ~2
+    now = f.c["t"][-1] + DAY
+    p = positions.open_position(store, f, "bist", "TEST.IS", 100.0, None, now, kind="kisa")
+    assert p.kind == "kisa" and 96.5 < p.stop < 97.5        # 100 − 1.5 × ~2
+    g = positions.open_position(store, f, "bist", "TEST.IS", 100.0, 95.0, now)
+    assert g.kind == "geri"
+    for k in range(strategy.SHORT_MAX_HOLD):
+        f.add(101.0 + k)
+    msgs = positions.run_positions(store, f, f.c["t"][-1] + DAY)
+    ps = {x.kind: x for x in store.positions()}
+    assert ps["kisa"].days == strategy.SHORT_MAX_HOLD and ps["kisa"].alerted
+    assert any("işlem günü doldu" in m for m in msgs)
+    assert not ps["geri"].alerted and ps["geri"].days == strategy.SHORT_MAX_HOLD   # geri çekilmede süre sınırı yok
+    assert ps["kisa"].stop > ps["geri"].stop                                        # 1.5 ATR iz stop daha yakın
+
+
+def test_entry_day_dip_before_purchase_is_not_a_stop(store):
+    """Alış günü: günün dibi alıştan ÖNCE stopun altındaydı; alıştan sonra değmedi → yanlış 'stop' bildirimi yok."""
+    f = Fake([100.0] * 30)
+    day = f.c["t"][-1] + DAY                                # yeni gün 10:00
+    positions.open_position(store, f, "bist", "TEST.IS", 100.0, 95.0, day + 4 * 3600)   # 14:00'te alındı
+    f.add(99.0, low=93.0)                                    # günün dibi 93
+    hourly = {"t": [day, day + 3600, day + 4 * 3600, day + 6 * 3600], "o": [99, 94, 98, 99],
+              "h": [100, 96, 99, 100], "l": [93.5, 93.0, 97.0, 98.0], "c": [94, 95, 98, 99], "v": [1] * 4}
+    f.candles = lambda m, s, i, n: hourly if i == "1h" else {k: v[-n:] for k, v in f.c.items()}
+    msgs = positions.run_positions(store, f, day + DAY)
+    assert not any("stopa değdi" in m for m in msgs) and not store.positions()[0].alerted
+    # aynı gün alıştan SONRA stopa değseydi bildirilirdi
+    hourly["l"][3] = 94.0
+    import sqlite3
+    with sqlite3.connect(store.path) as con:                 # aynı günü yeniden işlet
+        con.execute("UPDATE positions SET last_day=?, last_sync=0", (positions.day_of(f.c["t"][-2]),))
+    msgs = positions.run_positions(store, f, day + DAY)
+    assert any("stopa değdi" in m for m in msgs)
+
+
+def test_old_database_gets_kind_and_days(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "old2.db")
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE positions(id INTEGER PRIMARY KEY AUTOINCREMENT, market TEXT NOT NULL, "
+                "symbol TEXT NOT NULL, entry REAL NOT NULL, initial_stop REAL NOT NULL, stop REAL NOT NULL, "
+                "high_close REAL NOT NULL, last_day TEXT NOT NULL, opened REAL NOT NULL, "
+                "alerted INTEGER NOT NULL DEFAULT 0, last_sync REAL NOT NULL DEFAULT 0, "
+                "partial INTEGER NOT NULL DEFAULT 0, partial_done INTEGER NOT NULL DEFAULT 0)")
+    con.execute("INSERT INTO positions(market,symbol,entry,initial_stop,stop,high_close,last_day,opened) "
+                "VALUES('bist','X.IS',10,9,9,10,'2026-01-01',5)")
+    con.commit(); con.close()
+    p = Store(path).positions()[0]
+    assert p.kind == "geri" and p.days == 0 and p.opened == 5

@@ -132,6 +132,7 @@ label.check input { min-height: 0; accent-color: var(--accent); }
 .banner.warn { background: var(--warn-bg); color: var(--warn); border-color: rgba(251, 191, 36, .25); }
 .banner.ok { background: var(--up-bg); color: var(--up); border-color: rgba(52, 211, 153, .25); }
 .banner.err { background: var(--down-bg); color: var(--down); border-color: rgba(248, 113, 113, .25); }
+.banner.info { background: var(--info-bg); color: var(--accent-soft); border-color: rgba(168, 85, 247, .3); }
 
 /* ---------- istatistik kutuları ---------- */
 .stat {

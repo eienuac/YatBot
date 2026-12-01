@@ -92,16 +92,21 @@ Telegram'da `/` yazınca komut menüsü açılır.
 | `/sim durum AD` · `/sim gecmis AD` | Bakiye, kâr/zarar, açık pozisyonlar, BIST 100/BTC kıyası · kapanan işlemler (AD yerine sıra no: 1, 2…) |
 | `/sim durdur AD` · `/sim devam AD` · `/sim sifirla AD` | Duraklat / sürdür / sil (`/sim sifirla hepsi` hepsini siler) |
 
-Bot her gün mumlar kapanınca (BIST ~18:30, kripto 03:00) tarar, sinyal verenleri güncel fiyattan **sanal** alır
+Bot her gün mumlar kapanınca (BIST ~18:30, kripto 03:00) tarar ve sinyal verenleri **sanal** alır
 (risk %1, en fazla 1/5, en fazla 5 pozisyon, %0.1 komisyon), stopları her dakika kontrol eder, iz süren stopu her gün
 yükseltir. Her alım-satım Telegram'a bildirilir; web'de "🎮 Simülasyon" sekmesi. Gerçek emir gönderilmez.
+
+**Alış fiyatı gerçekçidir:** sinyal ancak gün kapandıktan sonra görülür. BIST'te 18:30'da borsa kapalıdır; bu yüzden
+"🧪 SİM EMİR" verilir ve emir **ertesi işlem gününün açılışından (10:00)** doldurulur. Açılış stopun altındaysa alınmaz.
+Kripto 7/24 açık olduğu için kapanıştan hemen sonra (= yeni günün açılışı) güncel fiyattan alınır.
 
 **Kayıtlıdır ve kapalı kalınan süreyi oynatır:** Simülasyon `fiyatbot.db` dosyasında tutulur. Bilgisayar ya da bot
 kapalı kaldıysa, açılınca aradaki süre **bot açıkmış gibi** zaman sırasıyla oynatılır:
 - Açık pozisyonlarda stop o günlerde delindiyse, **saatlik grafikten** stopun değdiği saat bulunur ve o tarih/saatte
   stop fiyatından satılmış sayılır (fiyat stopun altında açıldıysa açılış fiyatından, gerçek bir stop emri gibi).
 - İz süren stop her günün kapanışına göre yükseltilir; süre dolan pozisyon o günün kapanışında satılır.
-- Kapalıyken çıkan **yeni sinyaller de alınır**: sinyal gününün kapanış fiyatından, o tarihle.
+- Kapalıyken çıkan **yeni sinyaller de alınır**: BIST'te ertesi işlem gününün açılış fiyatından (10:00), kriptoda
+  sinyal gününün kapanışından (= ertesi günün açılışı), o tarihle.
 - Hepsi tek bir "⏪ Bot kapalıyken geçen süre işlendi" Telegram mesajında, tarih ve saatleriyle gelir; web'de ⏪ işaretlidir.
 - **Stop kaçmaz:** karar günlük mumun dibine göre verilir (stop delindiyse kesin satılır); saatlik grafik sadece
   saati bulmak için kullanılır. Saatlik mumlarda görünmeyen dipler (BIST kapanış seansı 18:00-18:10) kapanış
@@ -117,6 +122,7 @@ Simülasyonu normalde Telegram botu ilerletir; sadece `web.bat` açıksa site il
 | `/pozisyon THYAO 330` | Aldığın pozisyonu ekle; başlangıç stopu `/alim` kuralıyla |
 | `/pozisyon THYAO 330 318` | Stopu kendin belirle |
 | `/pozisyon THYAO 330 kismi` | Ayrıca fiyat 1.5R'ye gelince "yarısını sat" bildirimi |
+| `/pozisyon THYAO 330 kisa` · `/pozisyon THYAO 330 kirilim` | Hangi sinyalle aldıysan onun **test edilen** kuralıyla izlenir: kısa vade 1.5 ATR stop + iz stop ve en fazla 10 gün (süre dolunca "çıkış" bildirimi); kırılım giriş − 2 ATR başlangıç stopu. Yazmazsan geri çekilme kuralı (2.5 ATR) |
 | `/pozisyonlar` | Açık pozisyonlar: kâr/zarar, güncel stop, stopa uzaklık |
 | `/kapat 1 [satış fiyatı]` | Takipten çıkar (fiyat yazarsan sonucu hesaplar) |
 
@@ -160,6 +166,11 @@ testte yatay/karışık grafiklerde zarar ettirdi.
 Bütün sinyal kararları (tarama, /alim, /kirilim, /kisa, web analizi) son **kapanmış** günlük muma göre verilir —
 backtest ve simülasyonla aynı. BIST'te gün 18:30'dan sonra kapanmış sayılır (18:00 + ~15 dk veri gecikmesi),
 kriptoda günlük mum 03:00'te kapanır. Grafik ve güncel fiyat canlıdır; raporda "🕒 Karar 30.11 kapanışına göre" yazar.
+
+**Giriş ertesi gün açılışında:** sinyal kapanıştan sonra görüldüğü için o günün kapanışından almak mümkün değildir.
+Backtest (`/backtest`, web Backtest sekmesi, koşul testi) ve simülasyon girişi **sinyalden sonraki günün açılışı** sayar;
+açılış stopun altındaysa işleme girilmez. Sinyal günü **%9.5+ yükselişle (BIST'te tavan)** kapandıysa raporda ⚠️ uyarı
+çıkar: tavandan kapanan hisse genelde yukarı boşlukla açılır ya da hiç alınamaz (kırılım ve kısa vade sinyallerinin ~%14'ü).
 
 ### 📈 Momentum skoru (tüm analizlerde ve taramada)
 8 koşul, her biri 1 puan: MA200 yükseliyor · son 20 günde %10+ yükseliş · yeşil mum · ADX > 25 · +DI > −DI ·
@@ -236,7 +247,25 @@ Sahte kırılımda otomatik satış test edildi: kaybı küçültüyor ama topla
 - Veri düzeltmesi: Yahoo'nun BIST'te bazen düzeltmediği bedelsiz/bölünmeler (CCOLA, HEKTS, KONTR) otomatik
   düzeltilir (tek günde |değişim| > %25 → önceki fiyatlar ölçeklenir).
 
-## Araştırma özeti (77 BIST hissesi, 28.11.2022 – 27.11.2026, komisyon dahil)
+## Gerçekçi giriş düzeltmesi (Aralık 2026)
+
+Önceki sürüm backtestte ve simülasyonda **sinyal gününün kapanışından** alıyordu; gerçekte sinyal kapanıştan sonra
+görüldüğü için bu mümkün değil. Aynı 77 hissede (2022-09 → 2026-11, komisyon dahil, botun kendi backtest kodu):
+
+| Strateji | Giriş | İşlem | Kazanma | Ort. işlem |
+|---|---|---|---|---|
+| Geri çekilme + piyasa filtresi | eski: sinyal kapanışı | 601 | %27.5 | %+3.17 |
+| | **şimdi: ertesi gün açılışı** | 595 | %26.9 | **%+2.95** |
+| Kırılım | eski | 483 | %47.2 | %+9.53 |
+| | **şimdi** | 485 | %46.4 | **%+8.89** |
+| Kısa vade | eski | 1217 | %44.4 | %+1.83 |
+| | **şimdi** | 1224 | %40.6 | **%+1.25** |
+
+Stratejiler yine kârlı; en çok kısa vade etkilendi (işlem başı getiri ~üçte bir düştü). Sinyal günü ertesi açılış
+ortalama %+0.2 (geri çekilme) ile %+0.5 (kırılım, kısa vade) yukarı boşlukla geliyor. Aşağıdaki eski tablolar kapanıştan
+giriş varsayımıyla hesaplandı; gerçek sonuçlar biraz daha düşüktür.
+
+## Araştırma özeti (77 BIST hissesi, 28.11.2022 – 27.11.2026, komisyon dahil; girişler eski varsayımla: sinyal kapanışı)
 
 Kurallar ilk 2 yılda seçildi, son 2 yılda doğrulandı.
 

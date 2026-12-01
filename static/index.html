@@ -152,6 +152,11 @@
       <input class="grow" name="symbol" placeholder="Sembol (THYAO)" required aria-label="Sembol">
       <input class="grow" name="entry" placeholder="Giriş fiyatı" inputmode="decimal" required aria-label="Giriş fiyatı">
       <input class="grow" name="stop" placeholder="Stop (boş = otomatik)" inputmode="decimal" aria-label="Stop">
+      <select name="kind" aria-label="Hangi sinyalle alındı" title="Pozisyon hangi stratejinin test edilen stop/süre kuralıyla takip edilsin">
+        <option value="geri">📉 Geri çekilme (2.5 ATR iz stop)</option>
+        <option value="kirilim">🚀 Kırılım (2 ATR stop, 2.5 ATR iz)</option>
+        <option value="kisa">⚡ Kısa vade (1.5 ATR, en fazla 10 gün)</option>
+      </select>
       <label class="check"><input type="checkbox" name="partial"> 1.5R'de yarısını sat bildirimi</label>
       <button class="primary" type="submit">Pozisyon ekle</button>
     </form>

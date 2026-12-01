@@ -318,8 +318,11 @@ def api_positions():
                     "stop": p.stop, "initial_stop": p.initial_stop, "stop_dist_pct": _pct(p.stop, price),
                     "locked_pct": _pct(p.stop, p.entry), "high_close": p.high_close, "last_day": p.last_day,
                     "alerted": p.alerted, "partial": p.partial, "partial_done": p.partial_done,
-                    "partial_target": positions.partial_target(p) if p.partial else None})
-    return {"positions": out, "trail_atr": strategy.TRAIL_ATR}
+                    "partial_target": positions.partial_target(p) if p.partial else None,
+                    "kind": p.kind, "kind_label": positions.rule(p)["label"], "days": p.days,
+                    "hold": positions.rule(p)["hold"]})
+    return {"positions": out, "trail_atr": strategy.TRAIL_ATR, "short_trail_atr": strategy.SHORT_TRAIL_ATR,
+            "short_hold": strategy.SHORT_MAX_HOLD}
 
 
 @app.post("/api/positions")
@@ -330,6 +333,8 @@ async def api_position_add(request: Request):
         args.append(str(b["stop"]))
     if b.get("partial"):
         args.append("kismi")
+    if b.get("kind") in positions.KINDS and b["kind"] != "geri":
+        args.append(b["kind"])
     return _cmd(c.cmd_pozisyon, args)
 
 
@@ -447,6 +452,8 @@ def _sim_json(s):
                            "days": p["days"], "kind": p["kind"], "opened": p.get("opened_str"), "late": p.get("late", False),
                            "ret_pct": (p["qty"] * p["last"] * paper._factor(s, p["market"]) * (1 - paper.FEE) / p["cost"] - 1) * 100}
                           for k, p in s["positions"].items()],
+            "orders": [{"symbol": display(o["symbol"]), "kind": o["kind"], "stop": o["stop"], "price": o.get("price"),
+                        "day": o["day"]} for o in s.get("orders", [])],
             "trades": tr[-50:][::-1], "n_trades": len(tr), "wins": sum(t["pnl"] > 0 for t in tr),
             "pnl_closed": sum(t["pnl"] for t in tr)}
 

@@ -748,7 +748,7 @@ async function loadSim() {
     <th class="r" title="Bu pozisyona ayrılan bakiye (komisyon dahil)">Tutar</th><th class="r">Giriş</th><th class="r">Fiyat</th><th class="r">K/Z</th><th class="r">Stop</th><th class="r">Gün</th></tr></thead><tbody>
     ${s.positions.map((p) => `<tr><td><b>${esc(p.symbol)}</b>${p.opened ? `<div class="muted small">${p.late ? '<span title="Bot kapalıyken gerçekleşti; bot açılınca bot açıkmış gibi geriye dönük işlendi">⏪</span> ' : ""}alış ${esc(p.opened)}</div>` : ""}</td><td>${esc(p.kind)}</td><td class="r"><b>${num(p.cost, 0)}${u}</b></td><td class="r">${num(p.entry)}</td><td class="r">${num(p.last)}</td>
       <td class="r">${pct(p.ret_pct)}</td><td class="r">${num(p.stop)}</td><td class="r">${p.days}</td></tr>`).join("") || `<tr><td colspan="8" class="empty">Açık pozisyon yok.</td></tr>`}
-    </tbody></table></div><p class="muted small">Son tarama: ${esc(Object.entries(s.last_scan).map(([k, v]) => k + " " + v).join(" · ") || "ilk tarama birkaç dakika içinde")}</p></div>`;
+    </tbody></table></div>${(s.orders || []).length ? `<div class="banner info small" style="margin-top:8px">⏳ Bekleyen alım emri (borsa kapalıydı, sonraki işlem günü açılışında alınacak; açılış stopun altındaysa alınmaz): ${s.orders.map((o) => `<b>${esc(o.symbol)}</b> ${esc(o.kind)} · sinyal ${esc(o.day)}${o.price ? ` kapanışı ${num(o.price)}` : ""} · stop ${num(o.stop)}`).join(" · ")}</div>` : ""}<p class="muted small">Son tarama: ${esc(Object.entries(s.last_scan).map(([k, v]) => k + " " + v).join(" · ") || "ilk tarama birkaç dakika içinde")}</p></div>`;
   h += `<div class="card"><h3>📜 Kapanan işlemler</h3><div class="table-wrap"><table><thead><tr><th>Sembol</th><th>Açılış</th><th>Kapanış</th>
     <th class="r">Giriş</th><th class="r">Çıkış</th><th class="r">Sonuç</th><th>Neden</th></tr></thead><tbody>
     ${s.trades.map((t) => `<tr><td><b>${esc(t.symbol)}</b></td><td>${t.late_open ? '<span title="Bot kapalıyken gerçekleşti; bot açılınca bot açıkmış gibi geriye dönük işlendi">⏪</span> ' : ""}${esc(t.opened)}</td><td>${t.late ? '<span title="Bot kapalıyken gerçekleşti; bot açılınca bot açıkmış gibi geriye dönük işlendi">⏪</span> ' : ""}${esc(t.closed)}</td><td class="r">${num(t.entry)}</td>
@@ -816,8 +816,10 @@ $("#an-pos").addEventListener("click", () => {
   const f = $("#pos-form");
   f.symbol.value = CURRENT.symbol;
   f.entry.value = CURRENT.price;
-  f.stop.value = ["uygun", "teyit", "piyasa"].includes(CURRENT.setup.verdict) && CURRENT.setup.stop ? CURRENT.setup.stop.toFixed(4)
-    : CURRENT.breakout.ok ? CURRENT.breakout.stop.toFixed(4) : "";
+  const geri = ["uygun", "teyit", "piyasa"].includes(CURRENT.setup.verdict) && CURRENT.setup.stop;
+  f.stop.value = geri ? CURRENT.setup.stop.toFixed(4) : CURRENT.breakout.ok ? CURRENT.breakout.stop.toFixed(4)
+    : CURRENT.short.ok ? CURRENT.short.stop.toFixed(4) : "";
+  f.kind.value = geri ? "geri" : CURRENT.breakout.ok ? "kirilim" : CURRENT.short.ok ? "kisa" : "geri";
   showTab("pozisyon");
   f.entry.focus();
 });
@@ -829,7 +831,7 @@ async function loadPositions() {
   body.innerHTML = `<tr><td colspan="10" class="loading">Yükleniyor…</td></tr>`;
   let d;
   try { d = await api("/api/positions"); } catch (e) { body.innerHTML = `<tr><td colspan="10" class="empty">⚠️ ${esc(e.message)}</td></tr>`; return; }
-  $("#pos-note").textContent = `Kural: stop = girişten beri en yüksek kapanış − ${d.trail_atr} ATR, sadece yukarı gider.`;
+  $("#pos-note").textContent = `Kural: stop = girişten beri en yüksek kapanış − ${d.trail_atr} ATR (kısa vadede ${d.short_trail_atr} ATR ve en fazla ${d.short_hold} gün), sadece yukarı gider.`;
   body.innerHTML = d.positions.length ? d.positions.map((p) => {
     const u = esc(p.unit);
     let st = p.alerted ? '<span class="pill bad">🔴 Stop geldi</span>' : '<span class="pill ok">Açık</span>';
@@ -837,7 +839,7 @@ async function loadPositions() {
     return `<tr><td>#${p.id}</td><td><b class="click-sym" data-s="${esc(p.symbol)}" style="cursor:pointer">${esc(p.symbol)}</b></td>
       <td class="r">${num(p.entry)}${u}</td><td class="r">${num(p.price)}${u}</td><td class="r">${pct(p.pnl_pct)}</td>
       <td class="r">${num(p.stop)}${u}</td><td class="r">${pct(p.stop_dist_pct)}</td><td class="r">${pct(p.locked_pct)}</td>
-      <td>${st}<div class="muted small">son güncelleme ${esc(p.last_day)}</div></td>
+      <td>${st}<div class="muted small">${esc(p.kind_label)} · ${p.hold ? `gün ${p.days}/${p.hold}` : `${p.days} gün`} · son güncelleme ${esc(p.last_day)}</div></td>
       <td><button class="ghost" data-close="${p.id}">Kapat</button></td></tr>`;
   }).join("") : `<tr><td colspan="10" class="empty">Açık pozisyon yok. Yukarıdan ekleyebilirsin.</td></tr>`;
   $$("[data-close]").forEach((b) => b.addEventListener("click", () => busy(b, async () => {
@@ -854,7 +856,7 @@ $("#pos-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const f = e.target;
   busy($("button[type=submit]", f), async () => {
-    const r = await api("/api/positions", { method: "POST", body: { symbol: f.symbol.value, entry: f.entry.value, stop: f.stop.value, partial: f.partial.checked } });
+    const r = await api("/api/positions", { method: "POST", body: { symbol: f.symbol.value, entry: f.entry.value, stop: f.stop.value, partial: f.partial.checked, kind: f.kind.value } });
     toast(r.message, 7000);
     f.reset();
     loadPositions();
@@ -927,7 +929,7 @@ async function runBacktest() {
   if (d.text) { out.innerHTML = `<div class="card"><pre class="report">${esc(d.text)}</pre></div>`; return; }
   const bh = d.buy_hold[d.buy_hold.length - 1].value - 100;
   let h = `<div class="card"><h2>${esc(d.symbol)} · ${esc(d.from)} – ${esc(d.to)}</h2>
-    <p class="muted small">Giriş sinyal günü kapanışında · çıkış iz süren stop · en fazla 60 gün · %0,2 komisyon dahil · al-ve-tut ${pct(bh)}</p>
+    <p class="muted small">Giriş sinyalden sonraki gün açılışta (kapanıştan sonra görülür) · çıkış iz süren stop · en fazla 60 gün · %0,2 komisyon dahil · al-ve-tut ${pct(bh)}</p>
     <div class="legend" style="margin:8px 0"><span><i style="background:var(--ma50)"></i>Geri çekilme</span><span><i style="background:var(--up)"></i>Kırılım</span><span><i style="background:var(--warn)"></i>Kısa vade</span><span><i style="background:var(--muted)"></i>Al-ve-tut</span></div>
     <div id="chart-bt" class="chart"></div><p class="muted small">100 birimin seyri (işlemler art arda yapılsaydı) · logaritmik ölçek.</p></div><div class="grid2">`;
   for (const s of d.strategies) {

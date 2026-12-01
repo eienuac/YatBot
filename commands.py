@@ -400,24 +400,34 @@ def cmd_backtest(store, data, args):
 
 # ---------------- /pozisyon ----------------
 def cmd_pozisyon(store, data, args):
-    _need(args, 2, "/pozisyon THYAO 330  ·  /pozisyon THYAO 330 318 (stop)  ·  /pozisyon THYAO 330 kismi")
+    _need(args, 2, "/pozisyon THYAO 330  ·  /pozisyon THYAO 330 318 (stop)  ·  /pozisyon THYAO 330 kismi  ·  "
+                   "/pozisyon THYAO 330 kisa (veya kirilim)")
     partial = any(a.lower() in ("kismi", "kısmi") for a in args[2:])
-    args = [a for a in args if a.lower() not in ("kismi", "kısmi")]
+    kinds = [positions.KIND_WORDS[a.lower()] for a in args[2:] if a.lower() in positions.KIND_WORDS]
+    kind = kinds[0] if kinds else "geri"
+    args = [a for a in args if a.lower() not in ("kismi", "kısmi") and a.lower() not in positions.KIND_WORDS]
     market, symbol = _resolve(data, args[0])
     entry = parse_number(args[1])
     stop = parse_number(args[2]) if len(args) > 2 else None
     if entry <= 0 or (stop is not None and not 0 < stop < entry):
         raise UserError("Stop, giriş fiyatından küçük ve pozitif olmalı.")
     try:
-        p = positions.open_position(store, data, market, symbol, entry, stop, partial=partial)
+        p = positions.open_position(store, data, market, symbol, entry, stop, partial=partial, kind=kind)
     except ValueError as e:
         raise UserError(str(e))
     u = unit(market, symbol)
-    return (f"✅ Pozisyon #{p.id}: {display(symbol)} giriş {fmt(entry)}{u}\n"
+    r = positions.KINDS[kind]
+    how = {"geri": "/alim kurallarına göre (desteğin 0.5 ATR altı)",
+           "kirilim": f"kırılım kuralına göre (giriş − {strategy.BO_STOP_ATR:g} ATR)",
+           "kisa": f"kısa vade kuralına göre (giriş − {strategy.SHORT_TRAIL_ATR:g} ATR)"}[kind]
+    hold = (f" En fazla {r['hold']} işlem günü: süre dolunca 'çıkış' bildirimi gelir." if r["hold"] else "")
+    return (f"✅ Pozisyon #{p.id}: {display(symbol)} giriş {fmt(entry)}{u} · {r['label']}\n"
             f"Başlangıç stopu: {fmt(p.stop)}{u} (%{(p.stop / entry - 1) * 100:+.1f})"
-            f"{'' if stop else ' · /alim kurallarına göre'}\n\n"
-            f"Her gün kapanıştan sonra stop, en yüksek kapanışın {strategy.TRAIL_ATR:g} ATR altına "
-            f"yükseltilecek (asla inmez). Fiyat stopa gelince haber vereceğim.\n"
+            f"{'' if stop else ' · ' + how}\n\n"
+            f"Her gün kapanıştan sonra stop, en yüksek kapanışın {r['trail']:g} ATR altına "
+            f"yükseltilecek (asla inmez). Fiyat stopa gelince haber vereceğim.{hold}\n"
+            + ("" if kinds else "/kisa veya /kirilim sinyaliyle aldıysan sonuna 'kisa' / 'kirilim' yaz: "
+                                 "o stratejinin test edilen stop ve süre kuralı uygulanır.\n")
             + (f"\n💰 Kısmi kâr: fiyat {fmt(positions.partial_target(p))}{u} "
                f"(%{(positions.partial_target(p) / entry - 1) * 100:+.1f}, {strategy.PARTIAL_R:g}R) olunca "
                "'yarısını sat' bildirimi gelecek.\n" if partial else "")

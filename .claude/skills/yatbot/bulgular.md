@@ -101,6 +101,10 @@ Seviyelerde price action: sahte kırılım (kırılan seviyenin altına dönüş
 - Kısa vade (MA200 üstü + 20g zirve + 1.5x hacim, 1.5 ATR iz süren, en fazla 10 gün): iki dönemde kârlı, kazanma ~%40.
 - Hacimli ve mumun üst çeyreğinde kapanan kırılımlar daha iyi → "zayıf kapanış" uyarısı.
 
+- **Giriş düzeltmesi (Aralık 2026):** bot backtesti ve simülasyonu artık ertesi gün açılışından alır (önce sinyal kapanışıydı).
+  77 hisse 2022-09→2026-11: geri çekilme ort. %+3.17→%+2.95, kırılım %+9.53→%+8.89, kısa vade %+1.83→%+1.25 (kazanma %44→%41).
+  Kırılım/kısa sinyallerinin ~%14'ü tavan kapanışı; ertesi açılış ort. %+0.5 boşluklu. README'deki eski portföy tabloları kapanış varsayımlı.
+
 ## Fikir havuzu (test edilmedi / yarım)
 
 - "Aşırı uzama" uyarısı (52h dipten çok yükselmiş + Fiyat/MA200 çok yüksek) — lojistik modelde negatif, kural olarak test edilmedi.

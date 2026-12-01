@@ -56,29 +56,76 @@ def cand(sym="AAA.IS", stop=95.0, market="bist", kind="kirilim"):
                                                "risk": 0.05, "day": ""}] if m == market else []
 
 
+def next_day(d, syms=("XU100.IS", "AAA.IS"), open_=None):
+    """Bir işlem günü daha ekler (değerler önceki kapanış; open_ verilirse AAA o fiyattan açılır)."""
+    for s in syms:
+        c = d.c[s]
+        v = open_ if (open_ is not None and s != "XU100.IS") else c["c"][-1]
+        c["t"].append(c["t"][-1] + DAY)
+        for k, x in (("o", v), ("h", v * 1.01), ("l", v * 0.99), ("c", v), ("v", 1.0)):
+            c[k].append(x)
+        d.px[s] = v
+
+
+def fill(store, d, open_=None):
+    """BIST emri verildikten sonra: ertesi işlem günü 10:20'de (açılış verisi gelmiş, bot açık) tur."""
+    next_day(d, open_=open_)
+    for s in paper.load_all(store):
+        s["last_heavy"] = 0
+        paper.save(store, s)
+    now = d.c["XU100.IS"]["t"][-1] + 1200
+    return now, paper.tick(store, d, now=now, scan_fn=lambda *a: [])
+
+
 def test_buy_then_stop(setup):
     store, d = setup
     paper.start(store, d, 50000, "uzun", "bist", now=0)
     msgs = paper.tick(store, d, now=now_after(d), scan_fn=cand())
     s = paper.load(store)
-    assert len(msgs) == 1 and "SİM AL" in msgs[0] and "AAA.IS" in s["positions"]
+    # 18:30'da borsa kapalı: kapanıştan alınmaz, ertesi gün açılışı için emir verilir
+    assert len(msgs) == 1 and "SİM EMİR" in msgs[0] and not s["positions"] and s["orders"][0]["symbol"] == "AAA.IS"
+    now, msgs = fill(store, d)
+    s = paper.load(store)
+    assert len(msgs) == 1 and "SİM AL" in msgs[0] and "AAA.IS" in s["positions"] and not s["orders"]
     p = s["positions"]["AAA.IS"]
+    assert p["opened_str"].endswith("10:00") and not p["late"]       # açılışta, bot açıkken
     assert abs(p["qty"] * 100 - 10000) < 1                       # min(bakiye/5, %1 risk / %5 stop)
     assert abs(paper.equity(s) - (50000 - 10000 * 0.001)) < 1      # sadece alış komisyonu
-    assert paper.tick(store, d, now=now_after(d) + 60, scan_fn=cand()) == []   # aynı gün tekrar taramaz
+    assert paper.tick(store, d, now=now + 60, scan_fn=cand()) == []   # aynı gün tekrar taramaz
     d.px["AAA.IS"] = 94.0
-    msgs = paper.tick(store, d, now=now_after(d) + 120, scan_fn=cand())
+    msgs = paper.tick(store, d, now=now + 120, scan_fn=cand())
     s = paper.load(store)
     assert "SİM SAT" in msgs[0] and not s["positions"] and len(s["trades"]) == 1
     assert -0.065 < s["trades"][0]["ret"] < -0.059
     assert "Kapanan işlem: 1" in paper.status_text(store, d) and "AAA" in paper.history_text(store)
 
 
+def test_bist_order_fills_at_next_open_not_signal_close(setup):
+    """Sinyal kapanışı 100, ertesi gün 103'ten açıldı → giriş 103 (kapanıştan almak mümkün değil)."""
+    store, d = setup
+    paper.start(store, d, 50000, "uzun", "bist", now=0)
+    paper.tick(store, d, now=now_after(d), scan_fn=cand())
+    assert "Bekleyen alım emirleri" in paper.status_text(store, d)
+    fill(store, d, open_=103.0)
+    p = paper.load(store)["positions"]["AAA.IS"]
+    assert p["entry"] == 103.0 and p["stop"] == 95.0
+
+
+def test_bist_order_skipped_when_open_gaps_below_stop(setup):
+    store, d = setup
+    paper.start(store, d, 50000, "uzun", "bist", now=0)
+    paper.tick(store, d, now=now_after(d), scan_fn=cand())
+    _, msgs = fill(store, d, open_=94.0)                               # stop 95'in altında açıldı
+    s = paper.load(store)
+    assert not s["positions"] and not s["orders"] and "alınmadı" in msgs[0]
+    assert s["cash"] == 50000
+
+
 def test_trailing_and_hold_expiry(setup):
     store, d = setup
     paper.start(store, d, 50000, "kisa", "bist", now=0)
     paper.tick(store, d, now=now_after(d), scan_fn=cand(kind="kisa"))
-    s = paper.load(store); s["positions"]["AAA.IS"]["last_day"] = "2026-02-03"; paper.save(store, s)
+    fill(store, d)
     closes = [100.0] * 30 + [100 + 2 * k for k in range(1, 13)]          # 12 yeni yükselen gün
     d.series("AAA.IS", closes)
     d.series("XU100.IS", [1000.0] * 42)
@@ -125,7 +172,7 @@ def test_catch_up_after_downtime_sells_at_stop(setup):
     store, d = setup
     paper.start(store, d, 50000, "uzun", "bist", now=0)
     paper.tick(store, d, now=now_after(d), scan_fn=cand())
-    assert "AAA.IS" in paper.load(store)["positions"]
+    assert paper.load(store)["orders"]                                 # emir verildi, bot sonra kapandı
     d.series("AAA.IS", [100.0] * 30 + [99.0, 98.0, 97.0, 85.0, 80.0])
     d.c["AAA.IS"]["o"][-3] = 97.5; d.c["AAA.IS"]["l"][-3] = 94.0    # 3. gün gün içinde 95 stopu deldi
     d.series("XU100.IS", [1000.0] * 35)
@@ -133,6 +180,7 @@ def test_catch_up_after_downtime_sells_at_stop(setup):
     s = paper.load(store)
     t = s["trades"][-1]
     assert not s["positions"] and t["reason"] in ("stop", "iz stop")
+    assert t["entry"] == 99.0                                           # emir ertesi gün açılışında doldu
     assert -0.055 < t["ret"] < -0.04                                    # ~95'ten satıldı, 80'den değil
     hit_day = datetime.fromtimestamp(d.c["AAA.IS"]["t"][-3]).strftime("%d.%m")
     assert t["closed"].startswith(hit_day) and t["late"]               # stopun değdiği günün saatiyle
@@ -153,9 +201,9 @@ def test_fx_falls_back_to_binance_and_no_crypto_buy_without_fx(setup):
     assert "ETHUSDT" not in paper.load(store)["positions"]             # kur yokken kripto alınmaz
 
 
-def test_replay_buys_missed_signal_at_that_days_close(setup):
-    """Bot 5 gün kapalı: 3. gün kapanışında sinyal çıktı → o günün kapanış fiyatından, o tarihle alınır,
-    sonraki günlerde de bot açıkmış gibi takip edilir."""
+def test_replay_buys_missed_signal_at_next_days_open(setup):
+    """Bot 5 gün kapalı: 3. gün kapanışında sinyal çıktı → ertesi günün açılış fiyatından, o tarihle alınır
+    (bot açık olsaydı da ancak o zaman alınabilirdi), sonraki günlerde de bot açıkmış gibi takip edilir."""
     store, d = setup
     paper.start(store, d, 50000, "uzun", "bist", now=0)
     paper.tick(store, d, now=now_after(d), scan_fn=lambda *a: [])        # ilk tarama, sinyal yok
@@ -174,9 +222,9 @@ def test_replay_buys_missed_signal_at_that_days_close(setup):
     s = paper.load(store)
     p = s["positions"]["AAA.IS"]
     assert first_day < sig_day and s["last_scan"]["bist"] > sig_day
-    assert p["entry"] == 110.0 and p["late"]                              # sinyal günü kapanışı, bugünkü 115 değil
-    assert p["opened_str"].startswith(datetime.fromtimestamp(d.c["AAA.IS"]["t"][32], TZ).strftime("%d.%m"))
-    assert p["days"] == 2 and p["last"] == 115.0                           # sonraki 2 gün işlendi
+    assert p["entry"] == 112.0 and p["late"]               # ertesi gün açılışı; ne sinyal kapanışı 110 ne bugünkü 115
+    assert p["opened_str"] == datetime.fromtimestamp(d.c["AAA.IS"]["t"][33], TZ).strftime("%d.%m 10:00")
+    assert p["days"] == 2 and p["last"] == 115.0                           # alış günü + sonraki gün işlendi
     assert len(msgs) == 1 and msgs[0].startswith("⏪") and "SİM AL" in msgs[0]
 
 
@@ -184,8 +232,9 @@ def test_live_events_are_not_marked_late(setup):
     store, d = setup
     paper.start(store, d, 50000, "uzun", "bist", now=0)
     paper.tick(store, d, now=now_after(d), scan_fn=cand())
+    now, _ = fill(store, d)
     d.px["AAA.IS"] = 94.0
-    msgs = paper.tick(store, d, now=now_after(d) + 120, scan_fn=cand())
+    msgs = paper.tick(store, d, now=now + 120, scan_fn=cand())
     assert msgs and not msgs[0].startswith("⏪") and "SİM SAT" in msgs[0]
     assert not paper.load(store)["trades"][-1]["late"]
 
@@ -194,7 +243,8 @@ def _held_then(setup, closes, o=None, l=None):
     """AAA alınmış, sonra kapalıyken yeni günler: son günün günlük değerleri ayarlanabilir."""
     store, d = setup
     paper.start(store, d, 50000, "uzun", "bist", now=0)
-    paper.tick(store, d, now=now_after(d), scan_fn=cand())             # 95 stopla alındı
+    paper.tick(store, d, now=now_after(d), scan_fn=cand())             # emir
+    fill(store, d)                                                     # 30. gün açılışında 95 stopla alındı
     d.series("AAA.IS", [100.0] * 30 + closes)
     if o is not None:
         d.c["AAA.IS"]["o"][-1] = o
@@ -265,6 +315,7 @@ def test_two_simulations_run_side_by_side(setup):
     msgs = paper.tick(store, d, now=now_after(d), scan_fn=scan)
     assert sorted(calls) == ["kisa", "uzun"]
     assert any(m.startswith("[uzun-bist]") for m in msgs) and any(m.startswith("[kisa-bist]") for m in msgs)
+    now, _ = fill(store, d)
     u, k = paper.load(store, "uzun-bist"), paper.load(store, "kisa-bist")
     assert "AAA.IS" in u["positions"] and "AAA.IS" in k["positions"]
     assert u["start_cash"] == 50000 and k["start_cash"] == 20000 and u["cash"] != k["cash"]
@@ -274,7 +325,7 @@ def test_two_simulations_run_side_by_side(setup):
     assert "[kisa-bist] durduruldu" in cmd_sim(store, d, ["durdur", "2"])
     assert "Simülasyonlar (2/4)" in cmd_sim(store, d, [])
     d.px["AAA.IS"] = 94.0
-    msgs = paper.tick(store, d, now=now_after(d) + 120, scan_fn=scan)
+    msgs = paper.tick(store, d, now=now + 120, scan_fn=scan)
     assert len(msgs) == 1 and msgs[0].startswith("[uzun-bist]") and "SİM SAT" in msgs[0]   # durdurulan işlem yapmaz
     assert "silindi" in cmd_sim(store, d, ["sifirla", "uzun"])
     assert paper.ids(store) == ["kisa-bist"] and paper.load(store)["id"] == "kisa-bist"
@@ -310,7 +361,8 @@ def test_resume_after_pause_skips_paused_signals_but_keeps_stops(setup):
     from commands import cmd_sim
     store, d = setup
     paper.start(store, d, 50000, "uzun", "bist", now=0)
-    paper.tick(store, d, now=now_after(d), scan_fn=cand())             # AAA 95 stopla alındı
+    paper.tick(store, d, now=now_after(d), scan_fn=cand())             # AAA emri
+    fill(store, d)                                                     # AAA 95 stopla alındı
     cmd_sim(store, d, ["durdur"])
     d.series("AAA.IS", [100.0] * 30 + [99.0, 98.0, 92.0])               # duraklatılmışken stop delindi
     d.series("BBB.IS", [50.0] * 33)
