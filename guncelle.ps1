@@ -11,13 +11,25 @@ if ((Test-Path .env) -and (Select-String -Path .env -Pattern '^\s*OTOMATIK_GUNCE
 }
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    $head = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/commits/main" -Headers @{ "User-Agent" = "YatBot" } -TimeoutSec 15
+    # onbellekten eski cevap gelmesin (adrese zaman eklenir, no-cache istenir)
+    $hdr = @{ "User-Agent" = "YatBot"; "Cache-Control" = "no-cache" }
+    $nocache = [DateTime]::UtcNow.Ticks
+    $head = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/commits/main?t=$nocache" -Headers $hdr -TimeoutSec 15
     $sha = $head.sha
     $cur = ""
     if (Test-Path .surum) { $cur = (Get-Content .surum -Raw).Trim() }
     if ($sha -eq $cur) {
         Write-Host ("YatBot guncel (" + $sha.Substring(0, 7) + ").")
         exit 0
+    }
+    # asla eski surume donme: GitHub'in verdigi surum mevcut olanin GERISINDEYSE (bayat cevap) atla
+    if ($cur) {
+        $cmp = $null
+        try { $cmp = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/compare/$cur...$sha`?t=$nocache" -Headers $hdr -TimeoutSec 15 } catch { }
+        if ($cmp -and $cmp.status -eq "behind") {
+            Write-Host ("GitHub eski bir surum bildirdi (" + $sha.Substring(0, 7) + "), mevcut surum daha yeni; guncelleme atlandi.")
+            exit 0
+        }
     }
     Write-Host "Yeni surum bulundu, indiriliyor..."
     $tmp = Join-Path $env:TEMP ("yatbot_" + [guid]::NewGuid().ToString("N"))
