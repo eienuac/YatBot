@@ -114,6 +114,11 @@ Seviyelerde price action: sahte kırılım (kırılan seviyenin altına dönüş
   | gün içi + hacim şartı | +%0.18 | +%0.10 |
   → Simülasyonda BIST kırılımı (uzun mod) gün içinde alınır (izleme listesi); geri çekilme ve kısa vade ertesi açılış.
   Dikkat: araştırma önbelleğindeki günlük veri temettü düzeltmeli, saatlik değil → saatlik fiyatlar dünkü kapanışa ölçeklenmeli.
+- **Kripto giriş anı (research/giris_zamani_kripto.py, Binance 30 coin, saatlik 2024-02→2026-06): BIST'in TERSİ.**
+  Kırılım: günlük kapanış onayı (03:00) işlem başı +%4.34 (kâr fakt. 1.65) · gün içi zirve geçilince −%0.46 (0.93) ·
+  gün içi + hacim +%1.12. Kısa vade: 03:00 +%1.11 · gün içi +%0.52. Kriptoda gün içi zirve aşımları sık geri dönüyor
+  (fitil) → simülasyonda kripto 03:00 günlük kapanış onayıyla alınmaya devam. 2. yarı (2025-04→2026-06) tüm yöntemlerde
+  negatif (kripto düşüş dönemi); örnek az (kırılım 193 işlem).
 
 ## Fikir havuzu (test edilmedi / yarım)
 
