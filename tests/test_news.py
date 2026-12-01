@@ -183,3 +183,19 @@ def test_sports_headlines_filtered():
     for t in ["Türk Hava Yolları, Göztepe Deplasmanında Set Vermeden Kazandı", "Göztepe - Türk Hava Yolları / Fotoğraflar"]:
         assert news.IRRELEVANT.search(t.lower())
     assert not news.IRRELEVANT.search("türk hava yolları yeni uçak siparişi verdi")
+
+
+def test_rule_fixes_from_labelled_set():
+    """Gerçek başlıklardan oluşan etiketli setteki hatalar (Aralık 2026 testi)."""
+    import news
+
+    def dec(sym, title):
+        it = [{"title": title, "date": "2026-09-17", "source": "t", "link": ""}]
+        a = news.analyze_rules(sym, it)
+        return a["ilgili_haber_sayisi"], [e["etki"] for e in a["olaylar"]], news.decision(a)
+    assert dec("SASA.IS", "SASA bedelli sermaye artırımı kararı aldı")[2] == "engelle"     # kod büyük harfle
+    assert dec("SASA.IS", "sasalı çiftçiler hasada başladı")[0] == 0                       # küçük harf kelime değil
+    assert dec("SKBNK.IS", "Şekerbank hissesi 10 günde yüzde 50 düştü!")[1] == ["olumsuz"]
+    assert dec("FROTO.IS", "FROTO neden düştü? İşte 5 kritik sebep")[1] == ["olumsuz"]
+    assert dec("GARAN.IS", "Garanti BBVA'nın kredi notunu Moody's yükseltti")[1] == ["olumlu"]
+    assert dec("AKBNK.IS", "Akbank'a 2 milyar liralık vergi cezası")[2] == "dikkat"

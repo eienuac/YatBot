@@ -240,7 +240,8 @@ RULES = [
      r"kar(ı|ını)? .{0,25}(düştü|geriledi|azaldı|eridi)", "bilanco_kar", "olumsuz", "orta"),
     (r"blok satış|pay satış|hisse satış|payların(ı)? sat|hisselerini sat|elden çıkar", "ortaklik_hisse_satisi",
      "olumsuz", "orta"),
-    (r"not(unu|u)? (düşür|indir)|görünüm(ünü|ü)? negatif", "kredi_notu", "olumsuz", "orta"),
+    (r"not(unu|u)? .{0,30}(düşür|indir)|görünüm(ünü|ü)? negatif", "kredi_notu", "olumsuz", "orta"),
+    (r"(vergi|para|idari|rekabet).{0,15}ceza", "dava", "olumsuz", "orta"),
     (r"temerrüt|haciz|icra", "dava", "olumsuz", "orta"),
     (r"grev|yangın|patlama|üretim(e|i)? (ara|durdur)|faaliyet(lerini)? durdur", "diger", "olumsuz", "orta"),
     (r"dava|tazminat|mahkeme", "dava", "olumsuz", "dusuk"),
@@ -252,12 +253,14 @@ RULES = [
      r"yeni iş ilişkisi|ihale(yi)? kazan", "yeni_is_sozlesme", "olumlu", "orta"),
     (r"rekor kâr|rekor kar|kâr(ını|ı)? .{0,25}(art|yüksel|katla)|kar(ını|ı)? .{0,25}(art|yüksel|katla)|net kâr|net kar",
      "bilanco_kar", "olumlu", "orta"),
-    (r"not(unu|u)? (yükselt|artır)|görünüm(ünü|ü)? pozitif", "kredi_notu", "olumlu", "orta"),
+    (r"not(unu|u)? .{0,30}(yükselt|artır)|görünüm(ünü|ü)? pozitif", "kredi_notu", "olumlu", "orta"),
     (r"yatırım|kapasite|yeni (fabrika|tesis)|devreye al", "yatirim_kapasite", "olumlu", "dusuk"),
     (r"hedef fiyat(ını|ı)? (yükselt|artır)|al tavsiye|endeks üstü", "analist_hedef_fiyat", "olumlu", "dusuk"),
     (r"hedef fiyat(ını|ı)? (düşür|indir)|sat tavsiye|endeks altı", "analist_hedef_fiyat", "olumsuz", "dusuk"),
+    (r"rekor (doluluk|satış|ihracat|yolcu|gelir|ciro|üretim)", "diger", "olumlu", "dusuk"),
     (r"\btavan\b|sert yükseli|rekor kır|zirve", "fiyat_hareketi_yorumu", "olumlu", "dusuk"),
-    (r"\btaban\b|sert düş|çakıldı|değer kaybı", "fiyat_hareketi_yorumu", "olumsuz", "dusuk"),
+    (r"\btaban\b|sert düş|çakıldı|değer kaybı|neden düş|sert satış|satış baskısı|(yüzde|%) ?\d+.{0,12}(düştü|geriledi|eridi)",
+     "fiyat_hareketi_yorumu", "olumsuz", "dusuk"),
 ]
 RULES = [(re.compile(p), t, e, o) for p, t, e, o in RULES]
 SCENARIO = {
@@ -303,6 +306,9 @@ def relevant(title, symbol) -> bool:
     t = _norm(title)
     if IRRELEVANT.search(t) or any(x in t for x in EXCLUDE.get(display(symbol), [])):
         return False
+    name = display(symbol)
+    if name in WORD_TICKERS and re.search(r"(?<![A-Za-zÇĞİÖŞÜçğıöşü])" + re.escape(name) + r"(?![a-zçğıöşü])", title):
+        return True   # SASA, ODAS… kod BÜYÜK harfle geçiyorsa hissedir (küçük harfli 'sasa' kelimesi değil)
     for k in _keys(symbol):
         # kısa anahtarlar (bim, thy, koç…) tam kelime olmalı; uzunlar ek alabilir (Aselsan'ın, Tüpraş'tan)
         right = r"(?![a-zçğıöşü])" if len(k) <= 4 else ""
