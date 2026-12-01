@@ -105,6 +105,16 @@ Seviyelerde price action: sahte kırılım (kırılan seviyenin altına dönüş
   77 hisse 2022-09→2026-11: geri çekilme ort. %+3.17→%+2.95, kırılım %+9.53→%+8.89, kısa vade %+1.83→%+1.25 (kazanma %44→%41).
   Kırılım/kısa sinyallerinin ~%14'ü tavan kapanışı; ertesi açılış ort. %+0.5 boşluklu. README'deki eski portföy tabloları kapanış varsayımlı.
 
+- **Giriş anı testi (research/giris_zamani.py, BIST saatlik 2024-02→2026-06, son 5 ay hariç):**
+  | giriş | kırılım ort. işlem (1./2. yarı) | kısa vade |
+  |---|---|---|
+  | sinyal kapanışı | +%1.42 (2.30/0.46) | +%0.71 |
+  | ertesi açılış | +%0.99 (1.77/0.14) | +%0.36 |
+  | **gün içi: saatlik kapanış 55g zirveyi geçince** | **+%1.53 (2.00/0.94)** | +%0.30 |
+  | gün içi + hacim şartı | +%0.18 | +%0.10 |
+  → Simülasyonda BIST kırılımı (uzun mod) gün içinde alınır (izleme listesi); geri çekilme ve kısa vade ertesi açılış.
+  Dikkat: araştırma önbelleğindeki günlük veri temettü düzeltmeli, saatlik değil → saatlik fiyatlar dünkü kapanışa ölçeklenmeli.
+
 ## Fikir havuzu (test edilmedi / yarım)
 
 - "Aşırı uzama" uyarısı (52h dipten çok yükselmiş + Fiyat/MA200 çok yüksek) — lojistik modelde negatif, kural olarak test edilmedi.

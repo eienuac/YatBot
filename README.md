@@ -167,6 +167,12 @@ Bütün sinyal kararları (tarama, /alim, /kirilim, /kisa, web analizi) son **ka
 backtest ve simülasyonla aynı. BIST'te gün 18:30'dan sonra kapanmış sayılır (18:00 + ~15 dk veri gecikmesi),
 kriptoda günlük mum 03:00'te kapanır. Grafik ve güncel fiyat canlıdır; raporda "🕒 Karar 30.11 kapanışına göre" yazar.
 
+**Kırılım gün içinde (simülasyon, BIST uzun mod):** her kapanışta yükselen trenddeki ve 55 günlük zirvesine %10'dan
+yakın hisseler izlemeye alınır; ertesi gün fiyat zirveyi geçtiği an (veri ~15 dk gecikmeli) o fiyattan alınır, stop giriş − 2 ATR.
+Test (2024-02→2026-06): işlem başı +%1.53, ertesi açılışı beklemek +%0.99. Bot kapalıyken kaçan kırılımlar saatlik
+grafikten gerçekleştiği saatle alınır. BIST'te alımlar tam lot; maliyet BIST %0.05 (Midas komisyonsuz, kayma payı),
+kripto %0.1 (`.env`: SIM_KOMISYON_BIST / SIM_KOMISYON_KRIPTO).
+
 **Giriş ertesi gün açılışında:** sinyal kapanıştan sonra görüldüğü için o günün kapanışından almak mümkün değildir.
 Backtest (`/backtest`, web Backtest sekmesi, koşul testi) ve simülasyon girişi **sinyalden sonraki günün açılışı** sayar;
 açılış stopun altındaysa işleme girilmez. Sinyal günü **%9.5+ yükselişle (BIST'te tavan)** kapandıysa raporda ⚠️ uyarı

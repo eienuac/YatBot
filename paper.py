@@ -9,6 +9,7 @@ Gerçek para / borsa hesabı yoktur. Kurallar backtest ile aynıdır:
   en fazla N işlem günü sonra kapanışta satılır.
 - Komisyon: alış ve satışta %0.1."""
 import json
+import os
 import logging
 import time
 from datetime import datetime
@@ -22,7 +23,14 @@ from indicators import atr_series
 log = logging.getLogger(__name__)
 
 KEY = "sim"
-FEE = 0.001
+FEE = 0.001   # eski sabit (geri uyumluluk); gerçek oran piyasaya göre: fee()
+FEES = {"bist": float(os.environ.get("SIM_KOMISYON_BIST", "0.0005")),     # Midas BIST komisyonsuz; alış-satış farkı/kayma payı
+        "crypto": float(os.environ.get("SIM_KOMISYON_KRIPTO", "0.001"))}  # Binance spot %0.1
+
+
+def fee(market):
+    """İşlem başına (alış veya satış) maliyet oranı."""
+    return FEES.get(market, FEE)
 SLOTS = 5
 RISK = 0.01
 HEAVY_EVERY = 600           # günlük kontroller/tarama en fazla 10 dakikada bir
@@ -179,7 +187,7 @@ def _sell(s, sym, price, reason, when, out, now=None):
     late = now - when >= LATE
     p = s["positions"].pop(sym)
     f = _factor(s, p["market"])
-    proceeds = p["qty"] * price * f * (1 - FEE)
+    proceeds = p["qty"] * price * f * (1 - fee(p["market"]))
     s["cash"] += proceeds
     pnl = proceeds - p["cost"]
     t = {"symbol": display(sym), "market": p["market"], "kind": p["kind"], "entry": p["entry"], "exit": price,
@@ -205,19 +213,26 @@ def _buy(s, cand, price, when, out, now=None):
     f = _factor(s, market)
     eq = equity(s)
     risk_pct = (price - stop) / price
-    budget = min(eq / SLOTS, eq * RISK / risk_pct, s["cash"] / (1 + FEE))
+    budget = min(eq / SLOTS, eq * RISK / risk_pct, s["cash"] / (1 + fee(market)))
     if budget < max(100.0, eq * 0.01):
         return
     qty = budget / (price * f)
-    cost = qty * price * f * (1 + FEE)
+    if market == "bist":
+        qty = float(int(qty))          # BIST'te kesirli hisse yok: tam lot
+        if qty < 1:
+            return
+        budget = qty * price
+    cost = qty * price * f * (1 + fee(market))
     s["cash"] -= cost
     s["positions"][sym] = {"market": market, "kind": kind, "entry": price, "qty": qty, "cost": cost,
                            "stop": stop, "stop0": stop, "hi": price, "last": price, "days": 0,
                            "last_day": cand["day"], "opened": when, "opened_str": _ts(when), "late": late}
     u = currency(s)
     name = {"kirilim": "🚀 kırılım", "geri": "📉 geri çekilme", "kisa": "⚡ kısa vade"}[kind]
-    out.append((when, f"{'⏪ ' + _ts(when) + ' · ' if late else ''}🧪 SİM AL · {display(sym)} {fmt(price)} · {name}\n"
-                      f"Tutar {budget:,.0f}{u} · stop {fmt(stop)} (%{(stop / price - 1) * 100:+.1f})"))
+    lot = f"{qty:,.0f} lot · " if market == "bist" else ""
+    how = f" · {cand['how']}" if cand.get("how") else ""
+    out.append((when, f"{'⏪ ' + _ts(when) + ' · ' if late else ''}🧪 SİM AL · {display(sym)} {fmt(price)} · {name}{how}\n"
+                      f"{lot}Tutar {budget:,.0f}{u} · stop {fmt(stop)} (%{(stop / price - 1) * 100:+.1f})"))
 
 
 # ---------------------------------------------------------------- zaman yardımcıları
@@ -266,7 +281,7 @@ class _Memo:
 
 
 # ---------------------------------------------------------------- tarama
-def scan_market(data, market, mode, now, store=None, memo=None):
+def scan_market(data, market, mode, now, store=None, memo=None, intraday_breakout=False):
     """'now' anında kapanmış son mumda sinyal veren semboller:
     [{'market','symbol','kind','stop','risk','day','price'}]. 'now' geçmiş bir an olabilir (oynatma)."""
     out = []
@@ -299,7 +314,7 @@ def scan_market(data, market, mode, now, store=None, memo=None):
                             "price": price, "risk": (price - b.stop) / price})
         else:
             b = strategy.evaluate_breakout(c)
-            if b.ok:
+            if b.ok and not (market == "bist" and intraday_breakout):   # BIST: kırılım gün içinde alınır (izleme)
                 out.append({"market": market, "symbol": sym, "kind": "kirilim", "stop": b.stop, "day": day,
                             "price": price, "risk": (price - b.stop) / price})
                 continue
@@ -404,6 +419,8 @@ def _advance(s, memo, upto, cfg, now, out):
             hit = _stop_hit(memo, m, sym, c, j, p["stop"], p.get("opened", 0)) if c["l"][j] <= p["stop"] else None
             if hit:
                 when, px, note = hit
+                if m == "bist":
+                    when = max(when, _open_ts(c, j))   # BIST seansı 10:00'da açılır (Yahoo'nun ilk saatlik mumu 09:30)
                 reason = "stop" if p["stop"] <= p["stop0"] else "iz stop"
                 _sell(s, sym, px, reason + note, when, out, now)
                 break
@@ -467,6 +484,95 @@ def _fill_orders(s, memo, upto, now, out):
     s["orders"] = keep
 
 
+# ---------------------------------------------------------------- gün içi kırılım (BIST)
+WATCH_NEAR = 0.90       # zirveye en fazla %10 uzaktaki hisseler izlenir
+SESSION = ((10, 15), (18, 0))   # BIST seansı (veri ~15 dk gecikmeli)
+
+
+def build_watch(memo, at):
+    """BIST kapanışında: yükselen trenddeki ve 55 günlük zirvesine yakın hisseler. Ertesi işlem günü fiyat zirveyi
+    geçtiği an alınır (testte kapanışı/ertesi açılışı beklemekten iyi: 2024-26, 77 hisse, işlem başı +%1.5 vs +%1.0)."""
+    items, _ = memo.c.get(("_scan_items", "bist"), ([], None))
+    out = []
+    for sym, c in items:
+        k = closed_index_at("bist", c, at)
+        if k <= strategy.WARMUP:
+            continue
+        cc = {key: v[:k + 1] for key, v in c.items()}
+        P = strategy.Prepared(cc)
+        if strategy.regime_at(P, k) != "yukselen" or not P.atr[k]:
+            continue
+        level = max(cc["h"][k - strategy.BO_LOOKBACK + 1:k + 1])
+        if cc["c"][k] < WATCH_NEAR * level:
+            continue
+        out.append({"market": "bist", "symbol": sym, "kind": "kirilim", "after": pz.day_of(cc["t"][k]),
+                    "level": level, "atr": P.atr[k], "close": cc["c"][k]})
+    return sorted(out, key=lambda w: w["close"] / w["level"], reverse=True)   # zirveye en yakın önce
+
+
+def _in_session(ts):
+    t = datetime.fromtimestamp(ts, pz.TZ)
+    return t.weekday() < 5 and SESSION[0] <= (t.hour, t.minute) <= SESSION[1]
+
+
+def _watch_buy(s, w, price, when, out, now, how):
+    cand = {"market": "bist", "symbol": w["symbol"], "kind": "kirilim", "day": w["after"], "how": how,
+            "stop": price - strategy.BO_STOP_ATR * w["atr"]}
+    _buy(s, cand, float(price), when, out, now)
+
+
+def _fill_watch(s, memo, data, upto, now, out, hourly=True):
+    """İzlenen hisselerde gün içi zirve kırılımı: saatlik mumlarda zirvenin üstünde kapanan ilk saat (bot kapalıydıysa)
+    veya bot açıkken anlık fiyat zirvenin üstüne çıktığı an alınır. Gün kapanınca kırılmayanlar listeden düşer."""
+    keep = []
+    for w in s.get("watch", []):
+        sym = w["symbol"]
+        if sym in s["positions"]:
+            continue
+        done = False
+        if hourly:
+            try:
+                c = memo.candles("bist", sym, "1d", 200)
+                j = next((k for k, t in enumerate(c["t"]) if pz.day_of(t) > w["after"]), None)
+            except Exception:
+                c, j = None, None
+            if j is not None:
+                day = pz.day_of(c["t"][j])
+                day_close = close_ts("bist", c, j)
+                try:
+                    h = memo.candles("bist", sym, "1h", 1000)
+                    ks = [k for k, t in enumerate(h["t"]) if pz.day_of(t) == day]
+                    prev = [k for k, t in enumerate(h["t"]) if pz.day_of(t) == w["after"]]
+                    sc = w["close"] / h["c"][prev[-1]] if prev and h["c"][prev[-1]] else 1.0
+                    if abs(sc - 1) < 0.10:       # sadece bölünme/bedelsiz farkı düzeltilir
+                        sc = 1.0
+                except Exception:
+                    ks, sc = [], 1.0
+                for k in ks:
+                    end = min(h["t"][k] + 3600, day_close)
+                    if end + OPEN_DELAY > upto:
+                        break
+                    if h["c"][k] * sc > w["level"]:
+                        if len(s["positions"]) < SLOTS and end >= s.get("resume_at", 0):
+                            _watch_buy(s, w, h["c"][k] * sc, end, out, now,
+                                       f"gün içi zirve kırılımı ({fmt(w['level'])} geçildi)")
+                        done = True
+                        break
+                if not done and upto >= day_close + OPEN_DELAY:
+                    done = True                  # gün bitti, kırılım olmadı
+        if not done and upto == now and _in_session(now) and pz.day_of(now) > w["after"] and len(s["positions"]) < SLOTS:
+            try:
+                price = float(data.price("bist", sym))
+            except Exception:
+                price = None
+            if price and price > w["level"]:
+                _watch_buy(s, w, price, now, out, now, f"gün içi zirve kırılımı ({fmt(w['level'])} geçildi)")
+                done = True
+        if not done:
+            keep.append(w)
+    s["watch"] = keep
+
+
 def _close_on(memo, data, market, sym, day):
     try:
         c = memo.candles(market, sym, "1d", REPLAY_MAX_DAYS + 10)
@@ -510,14 +616,18 @@ def _tick_one(store, data, s, now, scan_fn, memo):
     if now - s.get("last_heavy", 0) >= HEAVY_EVERY:
         s["last_heavy"] = now
         for at, market, day in _pending(s, memo, now):
+            _fill_watch(s, memo, data, at, now, out)      # o güne kadarki gün içi kırılımlar
             _fill_orders(s, memo, at, now, out)           # önceki günün emirleri bu günün açılışında
             _advance(s, memo, at, cfg, now, out)          # o ana kadarki stoplar / süre dolumları
             if at < s.get("resume_at", 0):                # duraklatılmışken kapanan gün: yeni alım yok
                 s["last_scan"][market] = day
                 continue
             try:
-                cands = (scan_market(data, market, s["mode"], at + 60, store, memo) if scan_fn is None
-                         else scan_fn(data, market, s["mode"], at + 60, store))
+                intra = market == "bist" and s["mode"] == "uzun"
+                cands = (scan_market(data, market, s["mode"], at + 60, store, memo, intraday_breakout=intra)
+                         if scan_fn is None else scan_fn(data, market, s["mode"], at + 60, store))
+                if intra and scan_fn is None:
+                    s["watch"] = [w for w in build_watch(memo, at + 60) if w["symbol"] not in s["positions"]]
             except Exception as e:
                 log.warning("Sim taraması başarısız (%s %s): %s", market, day, e)
                 break                                      # bu günü sonra tekrar dene, sırayı bozma
@@ -540,8 +650,12 @@ def _tick_one(store, data, s, now, scan_fn, memo):
                 except Exception:
                     continue
                 _buy(s, cand, float(price), at, out, now)
+        _fill_watch(s, memo, data, now, now, out)
         _fill_orders(s, memo, now, now, out)              # bugünün açılışı geldiyse bekleyen emirler
         _advance(s, memo, now, cfg, now, out)             # son taramadan bu yana kapanmış mumlar
+
+    else:
+        _fill_watch(s, memo, data, now, now, out, hourly=False)   # bot açık: anlık fiyat zirveyi geçti mi?
 
     # her tur: güncel fiyat stopa geldi mi? (bot açıkken anlık takip)
     for sym in list(s["positions"]):
@@ -602,7 +716,7 @@ def status_text(store, data, now=None, sid=None):
         for sym, p in s["positions"].items():
             val = p["qty"] * p["last"] * _factor(s, p["market"])
             out.append(f"• {display(sym)} · giriş {fmt(p['entry'])} → {fmt(p['last'])} "
-                       f"(%{(val * (1 - FEE) / p['cost'] - 1) * 100:+.1f}) · stop {fmt(p['stop'])} · {p['days']} gün")
+                       f"(%{(val * (1 - fee(p['market'])) / p['cost'] - 1) * 100:+.1f}) · stop {fmt(p['stop'])} · {p['days']} gün")
     if s.get("orders"):
         out += ["", "⏳ Bekleyen alım emirleri (sonraki işlem günü açılışında): "
                 + ", ".join(f"{display(o['symbol'])} (stop {fmt(o['stop'])})" for o in s["orders"])]

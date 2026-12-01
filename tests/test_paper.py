@@ -90,7 +90,7 @@ def test_buy_then_stop(setup):
     p = s["positions"]["AAA.IS"]
     assert p["opened_str"].endswith("10:00") and not p["late"]       # açılışta, bot açıkken
     assert abs(p["qty"] * 100 - 10000) < 1                       # min(bakiye/5, %1 risk / %5 stop)
-    assert abs(paper.equity(s) - (50000 - 10000 * 0.001)) < 1      # sadece alış komisyonu
+    assert abs(paper.equity(s) - (50000 - 10000 * paper.fee("bist"))) < 1   # sadece alış maliyeti
     assert paper.tick(store, d, now=now + 60, scan_fn=cand()) == []   # aynı gün tekrar taramaz
     d.px["AAA.IS"] = 94.0
     msgs = paper.tick(store, d, now=now + 120, scan_fn=cand())
@@ -373,3 +373,49 @@ def test_resume_after_pause_skips_paused_signals_but_keeps_stops(setup):
     s = paper.load(store)
     assert "AAA.IS" not in s["positions"] and s["trades"][-1]["symbol"] == "AAA"   # stop işlendi
     assert "BBB.IS" not in s["positions"]                                # duraklatılan günlerin sinyali alınmadı
+
+
+def _watch_setup(setup):
+    """Uzun/BIST simülasyon, AAA izleme listesinde: zirve 101, ATR 2."""
+    store, d = setup
+    paper.start(store, d, 50000, "uzun", "bist", now=0)
+    paper.tick(store, d, now=now_after(d), scan_fn=lambda *a: [])
+    s = paper.load(store)
+    after = datetime.fromtimestamp(d.c["AAA.IS"]["t"][-1], TZ).strftime("%Y-%m-%d")
+    s["watch"] = [{"market": "bist", "symbol": "AAA.IS", "kind": "kirilim", "after": after, "level": 101.0,
+                   "atr": 2.0, "close": 100.0}]
+    paper.save(store, s)
+    return store, d
+
+
+def test_intraday_breakout_replayed_from_hourly(setup):
+    """Bot kapalıyken ertesi gün 13:00-14:00 saatinde fiyat zirveyi (101) geçti: o saatin kapanışından,
+    o saatle alınır; stop = giriş − 2 ATR."""
+    store, d = _watch_setup(setup)
+    next_day(d, open_=100.0)
+    j = len(d.c["AAA.IS"]["t"]) - 1
+    d.hours("AAA.IS", [(j - 1, 17, 100, 100.5, 99.5, 100.0),
+                       (j, 10, 100, 100.6, 99.8, 100.4), (j, 13, 100.4, 102.5, 100.3, 102.0), (j, 15, 102, 103, 101.5, 102.5)])
+    s = paper.load(store); s["last_heavy"] = 0; paper.save(store, s)
+    msgs = paper.tick(store, d, now=d.c["AAA.IS"]["t"][-1] + 2 * DAY, scan_fn=lambda *a: [])
+    p = paper.load(store)["positions"]["AAA.IS"]
+    assert p["entry"] == 102.0 and p["opened_str"].endswith("14:00") and p["late"]
+    assert abs(p["stop0"] - (102.0 - 2 * 2.0)) < 1e-9 and p["qty"] == int(p["qty"])     # tam lot
+    assert any("gün içi zirve kırılımı" in m for m in msgs) and not paper.load(store)["watch"]
+
+
+def test_intraday_breakout_live_price(setup):
+    """Bot açık, seans içinde anlık fiyat zirvenin üstüne çıktı: o an, o fiyattan alınır."""
+    store, d = _watch_setup(setup)
+    next_day(d, open_=100.0)
+    t = datetime.fromtimestamp(d.c["AAA.IS"]["t"][-1], TZ)
+    while t.weekday() >= 5:                         # seans günü olsun
+        next_day(d, open_=100.0)
+        t = datetime.fromtimestamp(d.c["AAA.IS"]["t"][-1], TZ)
+    now = t.replace(hour=11, minute=30).timestamp()
+    d.hourly["AAA.IS"] = {k: [] for k in "tohlcv"}
+    s = paper.load(store); s["last_heavy"] = now - 60; paper.save(store, s)   # ağır tur değil: anlık kontrol
+    d.px["AAA.IS"] = 101.5
+    msgs = paper.tick(store, d, now=now, scan_fn=lambda *a: [])
+    p = paper.load(store)["positions"]["AAA.IS"]
+    assert p["entry"] == 101.5 and not p["late"] and "SİM AL" in msgs[0]
