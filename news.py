@@ -224,7 +224,8 @@ def _norm(t: str) -> str:
 # Şirketle ilgisiz başlıklar (aynı adlı spor takımları, stadyumlar, iş ilanları…)
 IRRELEVANT = re.compile(r"\b(maç|maçı|stadyum|stadı|gol|lig|ligi|voleybol|basketbol|futbol|derbi|galibiyet|"
                         r"mağlubiyet|transfer|antrenman|teknik direktör|sezon|işçi alın|personel alım|iş ilanı|"
-                        r"eleman al|kadro|set kazan|playoff|şampiyon)\w*")
+                        r"eleman al|kadro|set kazan|set vermeden|deplasman|playoff|şampiyon|taraftar|sultanlar|efeler|"
+                        r"fotoğraflar|puan tablosu|hükmen)\w*")
 
 # (desen, olay türü, etki, önem) — yukarıdan aşağı öncelik
 RULES = [

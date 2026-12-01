@@ -176,3 +176,10 @@ def test_rules_decision_and_method(monkeypatch, tmp_path):
     assert news.method() == "kural"
     n = news.get(Store(str(tmp_path / "r.db")), "bist", "TUPRS.IS", fetcher=lambda m, s: items)
     assert n["analysis"]["yontem"] == "kural" and "anahtar kelime" in news.format_news("TUPRS", n)
+
+
+def test_sports_headlines_filtered():
+    import news
+    for t in ["Türk Hava Yolları, Göztepe Deplasmanında Set Vermeden Kazandı", "Göztepe - Türk Hava Yolları / Fotoğraflar"]:
+        assert news.IRRELEVANT.search(t.lower())
+    assert not news.IRRELEVANT.search("türk hava yolları yeni uçak siparişi verdi")
