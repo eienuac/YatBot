@@ -289,7 +289,8 @@ ALIAS = {"THYAO": ["thy"], "GARAN": ["garanti"], "YKBNK": ["yapıkredi"], "HALKB
 WORD_TICKERS = {"AKSA", "KONYA", "MAVI", "SASA", "ODAS", "GESAN", "ENKAI"}
 # Hisseye özel: bu kelimeler geçen başlık o hisseyle ilgisiz sayılır
 EXCLUDE = {"AKSA": ["mescid", "kudüs", "israil"], "KONYA": ["konyaspor"], "SASA": ["sasalı"],
-           "THYAO": ["thy voleybol", "thy basketbol"]}
+           "THYAO": ["thy voleybol", "thy basketbol", "kıbrıs türk hava"],
+           "ULKER": ["güllü", "tuğyan", "gülter", "şarkıcı"]}
 
 
 def _keys(symbol):
@@ -317,13 +318,23 @@ def relevant(title, symbol) -> bool:
     return False
 
 
+# Başlıktaki olay şirketin kendisi değil, ona hizmet veren/onunla çalışan başka bir şirket (ör. "Tüpraş'a hizmet veren
+# şirket iflas etti", "Arçelik'in referansları arasındaki şirket konkordato ilan etti") → ciddi olay sayılmaz
+THIRD_PARTY = re.compile(r"hizmet veren|tedarik (sağlayan|eden)|tedarikçi|parça üreten|çalışan (türk )?şirket|"
+                         r"\bçalışan\b.{0,20}(şirket|firma)|referans|ortağı olduğu|iş yaptığı|müşterisi olan|bayisi|"
+                         r"bağlı .{0,25}(servis|bayi|şube)|devlere|gibi devler|üretim yapan|ortağıydı|eski ortağı|tedarik devi")
+
+
 def analyze_rules(symbol, items):
     rel = [x for x in items if relevant(x["title"], symbol)]
     events, seen = [], set()
     for x in rel:
         t = _norm(x["title"])
+        third = THIRD_PARTY.search(t)
         for rx, tur, etki, onem in RULES:
             if rx.search(t):
+                if third and etki == "olumsuz":
+                    onem = "dusuk"   # başka şirketin olayı: sadece bilgi
                 if (tur, etki) not in seen:
                     seen.add((tur, etki))
                     events.append({"baslik": x["title"], "tur": tur, "etki": etki, "onem": onem,

@@ -199,3 +199,16 @@ def test_rule_fixes_from_labelled_set():
     assert dec("FROTO.IS", "FROTO neden düştü? İşte 5 kritik sebep")[1] == ["olumsuz"]
     assert dec("GARAN.IS", "Garanti BBVA'nın kredi notunu Moody's yükseltti")[1] == ["olumlu"]
     assert dec("AKBNK.IS", "Akbank'a 2 milyar liralık vergi cezası")[2] == "dikkat"
+
+
+def test_third_party_and_namesake_not_severe():
+    import news
+
+    def dec(sym, title):
+        a = news.analyze_rules(sym, [{"title": title, "date": "2026-10-04", "source": "t", "link": ""}])
+        return news.decision(a)
+    assert dec("TUPRS.IS", "Tüpraş, Petkim ve Opet'e Hizmet Veren Türk Şirketi İflas Etti!") != "engelle"
+    assert dec("ARCLK.IS", "Arçelik, Tofaş, Aselsan referansları arasındaydı: 27 yıllık şirket konkordato ilan etti") != "engelle"
+    assert dec("THYAO.IS", "Kıbrıs Türk Hava Yolları neden iflas etmişti?") != "engelle"
+    assert dec("ULKER.IS", "Güllü'nün kızı Tuğyan Gültem Ülker gözaltına alındı") != "engelle"
+    assert dec("VESTL.IS", "Vestel konkordato ilan etti") == "engelle"
