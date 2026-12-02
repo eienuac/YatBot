@@ -24,24 +24,64 @@ YKBNK ZOREN
 CRYPTO_TOP_N = 40
 STABLES = {"USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "EUR", "EURI", "USDE", "PYUSD",
            "AEUR", "XUSD", "USD1", "RLUSD", "BFUSD", "WBTC", "WBETH", "PAXG", "USDS", "U"}
+# Kripto olmayanlar: altın/emtia tokenları ve dolara bağlı tokenlar
+NON_CRYPTO = STABLES | {"XAUT", "RWUSD", "USDF", "FDUSD"}
+# Binance'teki tokenize ABD hisse/fonları adı "B" ile biter (NVDAB, TSLAB, QQQB, SOXLB…). Adı B ile biten GERÇEK kriptolar:
+B_CRYPTO = {"BNB", "ARB", "SHIB", "TRB", "CKB", "BB", "DGB", "PHB", "VIB", "AMB", "NUB", "MOB", "BEB", "YB", "WENB",
+            "BBB", "PENGB", "BOTB", "ZRB", "DOB", "SUB", "MDB", "LOB", "GLMB"}
+
+
+def is_crypto(base: str) -> bool:
+    """Gerçek kripto mu? (tokenize hisse, altın ve dolar tokenları hariç)"""
+    if base in NON_CRYPTO or base.endswith(("UP", "DOWN", "BULL", "BEAR")):
+        return False
+    return not (base.endswith("B") and base not in B_CRYPTO)
 SCOPES = {"hepsi": ("bist", "crypto"), "bist": ("bist",), "kripto": ("crypto",)}
 LOOKBACK = 400
 
 
 # ---------------- evren ve veri ----------------
+_UNIVERSE = {"ts": 0.0, "list": None}
+UNIVERSE_TTL = 12 * 3600      # liste en fazla 12 saatte bir yeniden hesaplanır
+UNIVERSE_DAYS = 30
+
+
+def _avg_quote_volume(data, sym, days=UNIVERSE_DAYS):
+    rows = data._binance("/api/v3/klines", {"symbol": sym, "interval": "1d", "limit": days + 1})
+    vols = [float(r[7]) for r in rows[:-1]]          # son (açık) gün hariç, dolar cinsinden hacim
+    return sum(vols) / len(vols) if vols else 0.0
+
+
 def crypto_universe(data, n=CRYPTO_TOP_N):
-    """Binance'te son 24 saatte en çok işlem gören USDT pariteleri."""
+    """Binance'te son 30 günün ORTALAMA işlem hacmine göre en büyük n USDT paritesi.
+    (Sadece son 24 saate bakmak, sınırdaki coinlerin günden güne listeye girip çıkmasına yol açıyordu.)
+    Önce son 24 saatin ilk 100'ü aday alınır, sonra 30 günlük ortalamaya göre sıralanır; 12 saat önbellekli."""
+    now = time.time()
+    if _UNIVERSE["list"] and now - _UNIVERSE["ts"] < UNIVERSE_TTL:
+        return list(_UNIVERSE["list"][:n])
     rows = data._binance("/api/v3/ticker/24hr")
-    out = []
+    cands = []
     for r in rows:
-        s = r["symbol"]
-        if not s.endswith("USDT"):
+        sym = r["symbol"]
+        if not sym.endswith("USDT"):
             continue
-        base = s[:-4]
-        if base in STABLES or base.endswith(("UP", "DOWN", "BULL", "BEAR")):
+        if not is_crypto(sym[:-4]):
             continue
-        out.append((float(r["quoteVolume"]), s))
-    return [s for _, s in sorted(out, reverse=True)[:n]]
+        cands.append((float(r["quoteVolume"]), sym))
+    top = [sym for _, sym in sorted(cands, reverse=True)[:max(100, 2 * n)]]
+
+    def one(sym):
+        try:
+            return _avg_quote_volume(data, sym), sym
+        except Exception:
+            return None
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        ranked = [x for x in ex.map(one, top) if x]
+    if len(ranked) < n:                                 # Binance kısmen cevap vermediyse son 24 saate düş
+        return top[:n]
+    out = [sym for _, sym in sorted(ranked, reverse=True)]
+    _UNIVERSE.update(ts=now, list=out)
+    return out[:n]
 
 
 def bist_batch(symbols):

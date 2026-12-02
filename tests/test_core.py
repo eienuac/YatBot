@@ -243,3 +243,11 @@ def test_closed_only_drops_open_candle():
     cr = {"t": [utc0 - 86400, utc0], "o": [1, 2], "h": [1, 2], "l": [1, 2], "c": [1, 2], "v": [1, 2]}
     assert len(closed_only("crypto", cr, now=utc0 + 3600)["c"]) == 1         # Binance son mumu açık gün
     assert len(closed_only("crypto", cr, now=utc0 + 86400 + 1)["c"]) == 2
+
+
+def test_is_crypto_excludes_tokenized_stocks_gold_and_stables():
+    from scanner import is_crypto
+    for b in ("BTC", "ETH", "BNB", "ARB", "SHIB", "QNT", "NEAR"):
+        assert is_crypto(b), b
+    for b in ("NVDAB", "TSLAB", "QQQB", "SOXLB", "GOOGLB", "XAUT", "PAXG", "USDC", "RWUSD", "BTCUP"):
+        assert not is_crypto(b), b
