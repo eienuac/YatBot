@@ -603,6 +603,30 @@ def tick(store, data, now=None, scan_fn=None, sid=None):
     return msgs
 
 
+UNIVERSE_VERSION = 2   # 2: kripto evreni 30 günlük ortalama hacim + tokenize hisseler hariç (Aralık 2026)
+
+
+def _rescan_after_universe_fix(s, now):
+    """Kripto evreni düzeltildi: eski (hatalı) listeyle taranmış kripto günleri bir kez, yeni listeyle yeniden taranır.
+    Hatalı liste yüzünden kaçan sinyaller ilk sinyal günü fiyatından alınır ve bugüne kadar oynatılır.
+    Simülasyonda açık olan ya da daha önce işlem görmüş semboller tekrar alınmaz."""
+    if s.get("universe_v", 1) >= UNIVERSE_VERSION:
+        return
+    s["universe_v"] = UNIVERSE_VERSION
+    if "crypto" not in MARKETS[s["market"]] or not s["last_scan"].get("crypto"):
+        return
+    first = datetime.fromtimestamp(s["started"], pz.TZ)
+    # başlangıçta taranan ilk kripto günü = başlangıçtan önce kapanan gün (03:00 TR'de kapanır)
+    from datetime import timedelta
+    first_day = (first - timedelta(hours=3) - timedelta(days=1)).strftime("%Y-%m-%d")
+    s["last_scan"]["crypto"] = (datetime.strptime(first_day, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+    skip = set(s["positions"]) | {t["symbol"] + "USDT" for t in s["trades"] if t.get("market") == "crypto"}
+    skip |= {sym for sym in s["positions"]}
+    s["rescan"] = {"until": now, "skip": sorted(skip)}
+    s["last_heavy"] = 0
+    log.info("Sim %s: kripto evreni düzeltildi, %s sonrası yeniden taranıyor", s.get("id"), s["last_scan"]["crypto"])
+
+
 def _tick_one(store, data, s, now, scan_fn, memo):
     """Tek simülasyonu ilerletir.
     Bot kapalı kaldıysa aradaki süre, bot açıkmış gibi zaman sırasıyla oynatılır:
@@ -612,6 +636,7 @@ def _tick_one(store, data, s, now, scan_fn, memo):
     cfg = MODES[s["mode"]]
     _update_fx(s, data, now)
     prev_tick = s.get("last_tick")
+    _rescan_after_universe_fix(s, now)
 
     if now - s.get("last_heavy", 0) >= HEAVY_EVERY:
         s["last_heavy"] = now
@@ -632,12 +657,15 @@ def _tick_one(store, data, s, now, scan_fn, memo):
                 log.warning("Sim taraması başarısız (%s %s): %s", market, day, e)
                 break                                      # bu günü sonra tekrar dene, sırayı bozma
             s["last_scan"][market] = day
+            rs = s.get("rescan")
             for cand in cands:
                 orders = s.get("orders", [])
                 if len(s["positions"]) + len(orders) >= SLOTS:
                     break
                 if cand["symbol"] in s["positions"] or any(o["symbol"] == cand["symbol"] for o in orders):
                     continue
+                if rs and at < rs["until"] and cand["symbol"] in rs["skip"]:
+                    continue          # yeniden taramada: bu sembol simülasyonda zaten işlem görmüş
                 cand["day"] = day
                 if market == "bist":     # 18:30'da borsa kapalı: ertesi gün açılışında alınır
                     _place_order(s, cand, at, out)
@@ -677,8 +705,13 @@ def _tick_one(store, data, s, now, scan_fn, memo):
         n_buy = sum("SİM AL" in m for _, m in late)
         n_sell = sum("SİM SAT" in m for _, m in late)
         since = _ts(prev_tick) if prev_tick else _ts(late[0][0])
-        head = (f"⏪ Bot kapalıyken geçen süre işlendi ({since} → {_ts(now)}): {n_buy} alım, {n_sell} satış.\n"
-                "Bot açıkmış gibi oynatıldı; her işlem gerçekleştiği tarih ve saatle:\n\n")
+        if (s.get("rescan") or {}).get("until") == now:
+            head = (f"⏪ Kripto listesi düzeltildi (tokenize hisseler çıkarıldı, 30 günlük hacme göre seçim): simülasyonun "
+                    f"başından bu yana kripto günleri yeniden tarandı: {n_buy} alım, {n_sell} satış.\n"
+                    "Kaçan sinyaller ilk sinyal günü fiyatından alındı ve bugüne kadar grafiğe göre işlendi:\n\n")
+        else:
+            head = (f"⏪ Bot kapalıyken geçen süre işlendi ({since} → {_ts(now)}): {n_buy} alım, {n_sell} satış.\n"
+                    "Bot açıkmış gibi oynatıldı; her işlem gerçekleştiği tarih ve saatle:\n\n")
         body = "\n\n".join(m for _, m in late)
         tail = f"\n\n💰 Güncel bakiye: {equity(s):,.0f}{currency(s)} · açık pozisyon {len(s['positions'])}/{SLOTS}"
         msgs.append(head + (body if len(body) < 3500 else body[:3450] + "\n… (devamı: /sim gecmis)") + tail)

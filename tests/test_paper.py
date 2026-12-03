@@ -419,3 +419,39 @@ def test_intraday_breakout_live_price(setup):
     msgs = paper.tick(store, d, now=now, scan_fn=lambda *a: [])
     p = paper.load(store)["positions"]["AAA.IS"]
     assert p["entry"] == 101.5 and not p["late"] and "SİM AL" in msgs[0]
+
+
+def test_rescan_after_universe_fix_buys_missed_signal_once(setup):
+    """Kripto evreni düzeltmesi: eski listeyle taranmış günler bir kez yeniden taranır; kaçan sinyal (QNT) ilk sinyal
+    günü fiyatından alınır, açık/işlem görmüş semboller (NEAR, EUL) tekrar alınmaz; ikinci turda tekrar taranmaz."""
+    store, d = setup
+    for sym in ("QNTUSDT", "NEARUSDT", "EULUSDT"):
+        d.series(sym, [100.0] * 30)
+    t = d.c["BTCUSDT"]["t"]
+    started = t[-5]
+    s = paper.start(store, d, 100000, "uzun", "kripto", now=started)
+    days = [datetime.fromtimestamp(x, TZ).strftime("%Y-%m-%d") for x in t]
+    s["last_scan"] = {"crypto": days[-2]}
+    s["positions"]["NEARUSDT"] = {"market": "crypto", "kind": "geri", "entry": 100.0, "qty": 10.0, "cost": 1000.0,
+                                  "stop": 90.0, "stop0": 90.0, "hi": 100.0, "last": 100.0, "days": 0,
+                                  "last_day": days[-2], "opened": started, "opened_str": "-", "late": False}
+    s["trades"].append({"symbol": "EUL", "market": "crypto", "pnl": -1, "ret": -0.01})
+    s.pop("universe_v", None)
+    paper.save(store, s)
+    sig_day = days[-3]
+    calls = []
+
+    def scan(data, m, mode, at, store_):
+        day = datetime.fromtimestamp(at - 4 * 3600, TZ).strftime("%Y-%m-%d")
+        calls.append(day)
+        return [{"market": "crypto", "symbol": x, "kind": "geri", "stop": 90.0, "risk": 0.1, "day": day, "price": 100.0}
+                for x in ("NEARUSDT", "EULUSDT", "QNTUSDT")] if day == sig_day else []
+    msgs = paper.tick(store, d, now=t[-1] + DAY + 600, scan_fn=scan)
+    s = paper.load(store)
+    assert "QNTUSDT" in s["positions"] and s["positions"]["QNTUSDT"]["late"]
+    assert "EULUSDT" not in s["positions"] and s["positions"]["NEARUSDT"]["qty"] == 10.0
+    assert sig_day in calls and s["universe_v"] == paper.UNIVERSE_VERSION
+    n = len(calls)
+    s["last_heavy"] = 0; paper.save(store, s)
+    paper.tick(store, d, now=t[-1] + DAY + 1800, scan_fn=scan)
+    assert len(calls) == n                       # ikinci kez yeniden tarama yok
