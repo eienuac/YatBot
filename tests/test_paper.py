@@ -467,3 +467,27 @@ def test_exit_plan_lock_levels(setup):
     assert "kâr kilitlenir" in paper.exit_line(s, "AAA.IS", p, d)
     p["stop"] = 103.0
     assert abs(paper.exit_plan(s, "AAA.IS", p, d)["locked"] - 3.0) < 1e-9
+
+
+def test_bist_short_trailing_stop_updates_hourly(setup):
+    """BIST kısa vade: stop saat kapanışlarına göre yükselir; aynı gün geri düşüşte yükselmiş stoptan satılır.
+    (Gün kapanışı yönteminde stop o gün yükselmez, satış çok daha aşağıdan olurdu.)"""
+    store, d = setup
+    paper.start(store, d, 50000, "kisa", "bist", now=0)
+    s = paper.load(store)
+    after = datetime.fromtimestamp(d.c["AAA.IS"]["t"][-1], TZ).strftime("%Y-%m-%d")
+    s["positions"]["AAA.IS"] = {"market": "bist", "kind": "kisa", "entry": 100.0, "qty": 10.0, "cost": 1000.0,
+                                "stop": 95.0, "stop0": 95.0, "hi": 100.0, "last": 100.0, "days": 0, "last_day": after,
+                                "opened": d.c["AAA.IS"]["t"][-1] + 9 * 3600, "opened_str": "-", "late": False}
+    s["last_scan"] = {"bist": "2099-01-01"}
+    paper.save(store, s)
+    next_day(d, open_=100.0)
+    j = len(d.c["AAA.IS"]["t"]) - 1
+    d.c["AAA.IS"]["h"][-1], d.c["AAA.IS"]["l"][-1], d.c["AAA.IS"]["c"][-1] = 112.0, 99.0, 103.0
+    # ATR ~2 (fake ±%1 mumlar): 11:00'de 110 kapanış → stop 110 − 1.5×ATR ≈ 107; 14:00'te 103'e düşüş → ~107'den satış
+    d.hours("AAA.IS", [(j - 1, 17, 100, 100.5, 99.5, 100.0), (j, 10, 100, 106, 99.8, 105.0), (j, 11, 105, 111, 104.5, 110.0),
+                       (j, 14, 110, 110.2, 102.5, 103.0)])
+    s = paper.load(store); s["last_heavy"] = 0; paper.save(store, s)
+    paper.tick(store, d, now=d.c["AAA.IS"]["t"][-1] + DAY, scan_fn=lambda *a: [])
+    t = paper.load(store)["trades"][-1]
+    assert "saatlik" in t["reason"] and t["exit"] > 105.0 and t["closed"].endswith("14:00")
