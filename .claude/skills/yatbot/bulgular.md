@@ -120,6 +120,11 @@ Seviyelerde price action: sahte kırılım (kırılan seviyenin altına dönüş
   (fitil) → simülasyonda kripto 03:00 günlük kapanış onayıyla alınmaya devam. 2. yarı (2025-04→2026-06) tüm yöntemlerde
   negatif (kripto düşüş dönemi); örnek az (kırılım 193 işlem).
 
+- **İz süren stop ne zaman yükseltilmeli? (research/cikis_zamani.py, saatlik veri 2024-02→2026-06)** — gün kapanışı kalsın.
+  Ort. işlem: BIST kırılım kapanış +%1.20 · saatlik +%0.32 · gün içi zirve +%0.61 | kripto kırılım +%4.34 · +%0.52 · +%0.43 |
+  BIST kısa +%0.46 · +%0.60 · +%0.53 (tek istisna, fark küçük) | kripto kısa +%1.04 · +%0.45 · +%0.49.
+  Gün içi sıkılaştırma kazanma oranını artırıyor ama büyük trendlerden erken çıkarıyor (gün içi dalgalanma stopu tetikliyor).
+
 ## Fikir havuzu (test edilmedi / yarım)
 
 - "Aşırı uzama" uyarısı (52h dipten çok yükselmiş + Fiyat/MA200 çok yüksek) — lojistik modelde negatif, kural olarak test edilmedi.
