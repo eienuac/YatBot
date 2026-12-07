@@ -450,6 +450,7 @@ def _sim_json(s):
             "updated": datetime.fromtimestamp(s["last_tick"], TZ).strftime("%d.%m %H:%M") if s.get("last_tick") else None,
             "positions": [{"symbol": display(k), "entry": p["entry"], "last": p["last"], "stop": p["stop"], "cost": p["cost"],
                            "days": p["days"], "kind": p["kind"], "opened": p.get("opened_str"), "late": p.get("late", False),
+                           "exit": paper.exit_plan(s, k, p, data),
                            "ret_pct": (p["qty"] * p["last"] * paper._factor(s, p["market"]) * (1 - paper.fee(p["market"])) / p["cost"] - 1) * 100}
                           for k, p in s["positions"].items()],
             "orders": [{"symbol": display(o["symbol"]), "kind": o["kind"], "stop": o["stop"], "price": o.get("price"),

@@ -718,6 +718,43 @@ def _tick_one(store, data, s, now, scan_fn, memo):
     return msgs + live
 
 
+# ---------------------------------------------------------------- çıkış planı (bilgi)
+def exit_plan(s, sym, p, data):
+    """Açık pozisyonun çıkış kuralı, rakamlarla. Sabit kâr hedefi YOK: iz süren stop fiyatla birlikte yükselir.
+    lock: kapanış bu fiyatın üstüne çıkarsa stop girişin üstüne geçer (işlem artık zararla kapanamaz).
+    locked: stop zaten girişin üstündeyse kilitlenen kâr yüzdesi. days_left: süre dolumuna kalan işlem günü."""
+    cfg = MODES[s["mode"]]
+    out = {"trail": cfg["trail"], "max_days": cfg["hold"], "days_left": max(0, cfg["hold"] - p["days"]),
+           "lock": None, "locked": None}
+    if p["stop"] >= p["entry"]:
+        out["locked"] = (p["stop"] / p["entry"] - 1) * 100
+        return out
+    try:
+        from data import closed_only
+        c = closed_only(p["market"], data.candles(p["market"], sym, "1d", 60))
+        atr = atr_series(c["h"], c["l"], c["c"])[-1]
+        if atr:
+            out["lock"] = p["entry"] + cfg["trail"] * atr
+            out["lock_pct"] = (out["lock"] / p["entry"] - 1) * 100
+            out["lock_hit"] = p["last"] >= out["lock"]   # fiyat şu an üstünde: gün kapanışında stop girişe çekilir
+    except Exception:
+        pass
+    return out
+
+
+def exit_line(s, sym, p, data):
+    e = exit_plan(s, sym, p, data)
+    if e["locked"] is not None:
+        lock = f"🔒 kâr kilitli: stop girişin %{e['locked']:+.1f} üstünde"
+    elif e["lock"] and e.get("lock_hit"):
+        lock = f"✅ fiyat kâr kilidinin ({fmt(e['lock'])}) üstünde: bu üstte kapanırsa stop yükselir, kâr kilitlenir"
+    elif e["lock"]:
+        lock = f"🎯 kapanış {fmt(e['lock'])} (%{e['lock_pct']:+.1f}) üstüne çıkarsa stop girişe çekilir, kâr kilitlenir"
+    else:
+        lock = ""
+    return f"   çıkış: fiyat {fmt(p['stop'])} altına inerse · en geç {e['days_left']} işlem günü sonra · {lock}"
+
+
 # ---------------------------------------------------------------- raporlar
 def status_text(store, data, now=None, sid=None):
     s = load(store, sid)
@@ -750,6 +787,7 @@ def status_text(store, data, now=None, sid=None):
             val = p["qty"] * p["last"] * _factor(s, p["market"])
             out.append(f"• {display(sym)} · giriş {fmt(p['entry'])} → {fmt(p['last'])} "
                        f"(%{(val * (1 - fee(p['market'])) / p['cost'] - 1) * 100:+.1f}) · stop {fmt(p['stop'])} · {p['days']} gün")
+            out.append(exit_line(s, sym, p, data))
     if s.get("orders"):
         out += ["", "⏳ Bekleyen alım emirleri (sonraki işlem günü açılışında): "
                 + ", ".join(f"{display(o['symbol'])} (stop {fmt(o['stop'])})" for o in s["orders"])]

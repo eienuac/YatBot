@@ -455,3 +455,15 @@ def test_rescan_after_universe_fix_buys_missed_signal_once(setup):
     s["last_heavy"] = 0; paper.save(store, s)
     paper.tick(store, d, now=t[-1] + DAY + 1800, scan_fn=scan)
     assert len(calls) == n                       # ikinci kez yeniden tarama yok
+
+
+def test_exit_plan_lock_levels(setup):
+    store, d = setup
+    s = paper.start(store, d, 50000, "kisa", "bist", now=0)
+    p = {"market": "bist", "kind": "kisa", "entry": 100.0, "qty": 10, "cost": 1000, "stop": 95.0, "stop0": 95.0,
+         "hi": 100.0, "last": 101.0, "days": 3, "last_day": "x", "opened": 0, "opened_str": "-", "late": False}
+    e = paper.exit_plan(s, "AAA.IS", p, d)
+    assert e["max_days"] == 10 and e["days_left"] == 7 and e["lock"] > 100 and not e["lock_hit"]
+    assert "kâr kilitlenir" in paper.exit_line(s, "AAA.IS", p, d)
+    p["stop"] = 103.0
+    assert abs(paper.exit_plan(s, "AAA.IS", p, d)["locked"] - 3.0) < 1e-9
