@@ -125,6 +125,12 @@ Seviyelerde price action: sahte kırılım (kırılan seviyenin altına dönüş
   BIST kısa +%0.46 · +%0.60 · +%0.53 (tek istisna, fark küçük) | kripto kısa +%1.04 · +%0.45 · +%0.49.
   Gün içi sıkılaştırma kazanma oranını artırıyor ama büyük trendlerden erken çıkarıyor (gün içi dalgalanma stopu tetikliyor).
 
+- **Gün içi kâr kilidi (research/kar_kilidi.py):** fiyat gün içinde giriş + T×ATR'ye değince stopu hemen başa baş /
+  giriş+L×ATR'ye çekmek → EKLENMEDİ. BIST kırılım her varyantta kötü (+%1.20 → +%0.59…1.10); BIST kısa etkisiz (saatlik
+  stop zaten kilitliyor); kripto kısa ±%0.1; kripto kırılım +2ATR→başa baş +%4.34 → +%4.74 ama +3/+4 ATR kötü → tutarsız,
+  193 işlemde gürültü. ESP (07.12, +%34'ten −%6'ya) gibi "fırlayıp aynı gün dönen" işlemler var ama seyrek; kural büyük
+  trendlerden erken çıkarıp daha çok kaybettiriyor.
+
 ## Fikir havuzu (test edilmedi / yarım)
 
 - "Aşırı uzama" uyarısı (52h dipten çok yükselmiş + Fiyat/MA200 çok yüksek) — lojistik modelde negatif, kural olarak test edilmedi.
