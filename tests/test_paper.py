@@ -491,3 +491,26 @@ def test_bist_short_trailing_stop_updates_hourly(setup):
     paper.tick(store, d, now=d.c["AAA.IS"]["t"][-1] + DAY, scan_fn=lambda *a: [])
     t = paper.load(store)["trades"][-1]
     assert "saatlik" in t["reason"] and t["exit"] > 105.0 and t["closed"].endswith("14:00")
+
+
+def test_downtime_stop_inside_open_day_sells_at_stop(setup):
+    """Bot kapalıyken stop, henüz kapanmamış günün içinde delindi ve fiyat daha da düştü:
+    açılınca o anki fiyattan değil, delindiği saatte stop fiyatından satılır."""
+    store, d = setup
+    paper.start(store, d, 50000, "uzun", "bist", now=0)
+    s = paper.load(store)
+    after = datetime.fromtimestamp(d.c["AAA.IS"]["t"][-1], TZ).strftime("%Y-%m-%d")
+    s["positions"]["AAA.IS"] = {"market": "bist", "kind": "geri", "entry": 100.0, "qty": 10.0, "cost": 1000.0,
+                                "stop": 95.0, "stop0": 95.0, "hi": 100.0, "last": 100.0, "days": 0, "last_day": after,
+                                "opened": d.c["AAA.IS"]["t"][-1], "opened_str": "-", "late": False}
+    s["last_scan"] = {"bist": "2099-01-01"}
+    paper.save(store, s)
+    next_day(d, open_=99.0)                       # bugünün (açık) mumu
+    j = len(d.c["AAA.IS"]["t"]) - 1
+    d.hours("AAA.IS", [(j, 10, 99, 99.5, 97, 98), (j, 12, 98, 98, 94, 94.5), (j, 14, 94.5, 95, 80, 81)])
+    d.px["AAA.IS"] = 80.0
+    s = paper.load(store); s["last_heavy"] = 0; paper.save(store, s)
+    now = datetime.fromtimestamp(d.c["AAA.IS"]["t"][-1], TZ).replace(hour=16, minute=30).timestamp()
+    paper.tick(store, d, now=now, scan_fn=lambda *a: [])
+    t = paper.load(store)["trades"][-1]
+    assert t["exit"] == 95.0 and t["closed"].endswith("12:00") and t["late"]

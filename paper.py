@@ -439,6 +439,34 @@ def _hourly_trail(s, memo, sym, p, c, atr, j, upto, cfg, now, out):
     return False
 
 
+def _intraday_stop(s, memo, sym, p, c, j, upto, now, out):
+    """Henüz kapanmamış günde (bot kapalıyken) stop delindiyse: delindiği saatte, stop fiyatından sat
+    (fiyat stopun altında açıldıysa açılıştan). Böylece bot açılınca o anki çok daha düşük fiyattan satılmaz."""
+    m = p["market"]
+    try:
+        h = memo.candles(m, sym, "1h", 1000)
+    except Exception:
+        return
+    day_t = c["t"][j]
+    if m == "crypto":
+        ks = [k for k, t in enumerate(h["t"]) if day_t <= t < day_t + 86400]
+    else:
+        day = pz.day_of(day_t)
+        ks = [k for k, t in enumerate(h["t"]) if pz.day_of(t) == day]
+    opened = p.get("opened", 0)
+    for k in ks:
+        t = h["t"][k]
+        if t + 3600 <= opened or t <= p.get("hchk", 0) or t + 3600 + (OPEN_DELAY if m == "bist" else 0) > upto:
+            continue
+        if h["l"][k] <= p["stop"]:
+            when = max(t, opened, _open_ts(c, j) if m == "bist" else 0)
+            px = min(p["stop"], h["o"][k]) if t >= opened else p["stop"]
+            reason = "stop" if p["stop"] <= p["stop0"] else "iz stop"
+            _sell(s, sym, px, reason, when, out, now)
+            return
+        p["hchk"] = t
+
+
 def _advance(s, memo, upto, cfg, now, out):
     """Açık pozisyonları 'upto' anına kadar kapanmış günlük mumlarla ilerletir:
     gün içinde stop deldiyse o saatte stop fiyatından (boşlukla açıldıysa açılıştan) satar,
@@ -490,9 +518,12 @@ def _advance(s, memo, upto, cfg, now, out):
                 _sell(s, sym, c["c"][j], f"{cfg['hold']} gün doldu", close_ts(m, c, j), out, now)
                 sold = True
                 break
-        # bugün (henüz kapanmamış gün): tamamlanan saatlerle stopu yükselt
-        if hourly and not sold and sym in s["positions"] and k + 1 < len(c["t"]):
-            _hourly_trail(s, memo, sym, p, c, atr, k + 1, upto, cfg, now, out)
+        # bugün (henüz kapanmamış gün): tamamlanan saatlerle stopu yükselt / stop delindiyse o saatte sat
+        if not sold and sym in s["positions"] and k + 1 < len(c["t"]):
+            if hourly:
+                _hourly_trail(s, memo, sym, p, c, atr, k + 1, upto, cfg, now, out)
+            else:
+                _intraday_stop(s, memo, sym, p, c, k + 1, upto, now, out)
 
 
 OPEN_DELAY = 900       # BIST açılış fiyatı ~15 dk gecikmeli gelir
