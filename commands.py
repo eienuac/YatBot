@@ -6,6 +6,7 @@ import analysis
 import backtest
 import news
 import paper
+import portfolio
 import positions
 import strategy
 from data import INTERVALS, CycleCache, closed_day, closed_only, display, fmt, unit
@@ -30,7 +31,8 @@ HELP = """📋 KOMUTLAR
 /kirilim THYAO — günlük hacimli kırılım: kapanışta 55 günlük zirve + hacim
 /kisa THYAO — kısa vade: 20 günlük zirve + hacim, birkaç gün - 2 hafta
 /check THYAO — tüm göstergeler, destek/direnç, grafik türü
-/backtest THYAO — iki stratejinin son ~4 yıllık sonucu
+/backtest THYAO — tek sembolün strateji sonuçları
+/backtest portfoy bist uzun 90 100000 — simülasyonun portföy backtesti
 /backtest THYAO rsi<30 fiyat>ma200 — kendi koşullarını test et
 /haber THYAO — son 7 günün haberlerini yapay zekâya yorumlat
 
@@ -383,7 +385,18 @@ def cmd_tara(store, data, args):
 
 # ---------------- /backtest ----------------
 def cmd_backtest(store, data, args):
-    _need(args, 1, "/backtest THYAO  veya  /backtest THYAO rsi<30 fiyat>ma200")
+    _need(args, 1, "/backtest THYAO · /backtest THYAO rsi<30 · /backtest portfoy bist uzun 90 100000")
+    if args[0].lower() in ("portfoy", "portföy"):
+        if len(args) > 5:
+            raise UserError("Kullanım /backtest portfoy [bist|kripto|hepsi] [uzun|kisa] [gün] [bakiye]")
+        market = args[1].lower() if len(args) > 1 else "bist"
+        mode = args[2].lower() if len(args) > 2 else "uzun"
+        try:
+            days = int(args[3]) if len(args) > 3 else portfolio.DEFAULT_DAYS
+            cash = parse_number(args[4]) if len(args) > 4 else 100000
+            return portfolio.report(portfolio.run(store, data, market, mode, days, cash))
+        except (ValueError, LookupError) as e:
+            raise UserError(str(e)) from e
     market, symbol = _resolve(data, args[0])
     c = data.candles(market, symbol, "1d", 1300)  # BIST ~5 yıl (4 yıl test + ısınma), kripto en fazla 1000 gün
     name = display(symbol)

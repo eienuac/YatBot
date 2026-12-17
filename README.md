@@ -208,6 +208,17 @@ artırımı, SPK soruşturması) varsa "🚫 yüksek", orta riskte "⚠️ dikka
 - Aynı hissenin analizi 3 saat önbellekte tutulur. Varsayılan model `claude-opus-5-5`; `.env` ile değiştirilebilir.
 - **Haberlerin geçmiş etkisi backtest edilemez** (geçmiş haber arşivi yok); bu yüzden varsayılan davranış uyarıdır.
 
+### Portföy backtesti
+
+Web'de **Backtest → Portföy backtesti** veya Telegram'da `/backtest portfoy bist uzun 90 100000`.
+Piyasa (`bist`, `kripto`, `hepsi`), mod (`uzun`, `kisa`), son 15–180 tamamlanmış takvim günü ve başlangıç bakiyesi seçilebilir.
+Sinyal, aday sıralaması, açılış emirleri, lot, pozisyon limiti, risk, stop ve maliyet için simülasyonun aynı motoru kullanılır.
+Biriken günlerde emirler, kırılımlar ve stoplar portföye saat sırasıyla işlenir. Aynı saate denk gelen stoplar önce gelir.
+BIST gün içi kırılımının geçmişteki tetikleyicisi saatlik mum kapanışıdır. Saatlik stop saati mumdan tahmin edilir.
+TL portföyde geçmiş kripto alış ve satışı, işlem anına kadar bilinen son günlük kur açılışıyla çevrilir.
+Tarihsel kur bulunmazsa alış atlanır, satış tutarı doğru kur bulunana kadar USDT olarak bekler.
+Sonuçlar bugünkü tarama evreniyle hesaplanır ve açık pozisyonlar dönem sonunda piyasa değeriyle gösterilir.
+
 ### Çıkış: iz süren stop
 Stop = girişten beri en yüksek kapanış − 2.5 ATR, **sadece yukarı gider**. Sabit satış hedefi yok;
 büyük trendler sonuna kadar takip edilir. İsteğe bağlı kısmi kâr: fiyat giriş + 1.5 × risk'e

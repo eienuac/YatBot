@@ -97,6 +97,17 @@ def test_scan(client, monkeypatch):
     assert client.get("/api/scan?scope=foo").status_code == 400
 
 
+def test_portfolio_backtest_route(client, monkeypatch):
+    def fake_run(store, data, market, mode, days, cash):
+        return {"result": [market, mode, days, cash]}
+
+    assert client.get("/api/backtest/portfolio?days=1").status_code == 400
+    monkeypatch.setattr(web.portfolio, "run", fake_run)
+    assert client.get("/api/backtest/portfolio?market=hepsi&mode=kisa&days=45&cash=30000").json() == {
+        "result": ["hepsi", "kisa", 45, 30000]
+    }
+
+
 def test_password(client, monkeypatch):
     monkeypatch.setattr(web, "PASSWORD", "gizli")
     assert client.get("/api/positions").status_code == 401

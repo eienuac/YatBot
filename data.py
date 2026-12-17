@@ -175,8 +175,7 @@ class MarketData:
         """{'t','o','h','l','c','v'} listeleri, eskiden yeniye.
         Son mum henüz kapanmamış olabilir."""
         if market == "crypto":
-            rows = self._binance("/api/v3/klines",
-                                 {"symbol": symbol, "interval": interval, "limit": min(limit, 1000)})
+            rows = self._crypto_candles(symbol, interval, limit if interval == "1h" else min(limit, 1000))
             return {"t": [r[0] / 1000 for r in rows], "o": [float(r[1]) for r in rows],
                     "h": [float(r[2]) for r in rows], "l": [float(r[3]) for r in rows],
                     "c": [float(r[4]) for r in rows], "v": [float(r[5]) for r in rows]}
@@ -186,6 +185,22 @@ class MarketData:
         elif interval == "1h" and limit > 1000:
             period = "730d"  # web grafiği: Yahoo'nun saatlikte izin verdiği en uzun geçmiş
         return tail(self._yahoo_candles(symbol, interval, period), limit)
+
+    def _crypto_candles(self, symbol, interval, limit):
+        rows, end = [], None
+        while len(rows) < limit:
+            size = min(limit - len(rows), 1000)
+            params = {"symbol": symbol, "interval": interval, "limit": size}
+            if end is not None:
+                params["endTime"] = end
+            page = self._binance("/api/v3/klines", params)
+            if not page or (end is not None and page[-1][0] > end):
+                break
+            rows[:0] = page
+            if len(page) < size:
+                break
+            end = page[0][0] - 1
+        return rows
 
     def closes(self, market, symbol, interval, limit) -> list[float]:
         return self.candles(market, symbol, interval, limit)["c"]

@@ -29,6 +29,7 @@ import engine
 import news
 import paper
 import positions
+import portfolio
 import scanner
 import strategy
 from data import MarketData, _to_4h, closed_day, closed_only, display, to_weekly, unit
@@ -435,6 +436,17 @@ def api_backtest(q: str, conds: str = ""):
     return out
 
 
+@app.get("/api/backtest/portfolio")
+def api_portfolio_backtest(market: str = "bist", mode: str = "uzun",
+                           days: int = portfolio.DEFAULT_DAYS, cash: float = 100000):
+    try:
+        return portfolio.run(store, data, market, mode, days, cash)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
 # ---------------------------------------------------------------- simülasyon
 def _sim_json(s):
     for sym, p in s["positions"].items():
@@ -458,6 +470,7 @@ def _sim_json(s):
             "started": s["started_str"], "currency": paper.currency(s), "start_cash": s["start_cash"],
             "equity": eq, "cash": s["cash"], "ret_pct": (eq / s["start_cash"] - 1) * 100, "bench": bench,
             "last_scan": s["last_scan"], "slots": paper.SLOTS, "intraday_watch": intraday_watch,
+            "pending_fx_usdt": sum(sale["net_quote"] for sale in s.get("pending_fx", [])),
             "updated": datetime.fromtimestamp(s["last_tick"], TZ).strftime("%d.%m %H:%M") if s.get("last_tick") else None,
             "positions": [{"symbol": display(k), "entry": p["entry"], "last": p["last"], "stop": p["stop"], "cost": p["cost"],
                            "days": p["days"], "kind": p["kind"], "trigger": p.get("trigger"),

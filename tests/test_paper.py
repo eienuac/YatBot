@@ -515,3 +515,70 @@ def test_downtime_stop_inside_open_day_sells_at_stop(setup):
     paper.tick(store, d, now=now, scan_fn=lambda *a: [])
     t = paper.load(store)["trades"][-1]
     assert t["exit"] == 95.0 and t["closed"].endswith("12:00") and t["late"]
+
+
+@pytest.mark.parametrize("sell_first", [False, True])
+def test_replay_orders_stops_and_breakouts_share_portfolio_capacity(setup, sell_first):
+    store, d = setup
+    d.series("BBB.IS", [100.0] * 30)
+    d.series("ZZZ.IS", [100.0] * 30)
+    s = paper.start(store, d, 100000, "uzun", "bist", now=0)
+    day = paper.pz.day_of(d.c["AAA.IS"]["t"][-2])
+    j = len(d.c["AAA.IS"]["t"]) - 1
+    opening = d.c["AAA.IS"]["t"][j]
+    opened = opening - DAY
+    for sym in ("ZZZ.IS", "HOLD1.IS", "HOLD2.IS", "HOLD3.IS", "HOLD4.IS"):
+        paper._buy(s, {"market": "bist", "symbol": sym, "kind": "geri", "stop": 95, "day": day},
+                   100, opened, [])
+    s["orders"] = [{"market": "bist", "symbol": "AAA.IS", "kind": "geri",
+                    "stop": 95, "day": day, "placed": opened + 9 * 3600}]
+    s["watch"] = [{"symbol": "BBB.IS", "after": day, "close": 100, "level": 101, "atr": 2}]
+    d.hours("BBB.IS", [(j - 1, 17, 100, 100, 99, 100), (j, 13, 100, 103, 100, 102)])
+    hour = 10 if sell_first else 12
+    d.hours("ZZZ.IS", [(j - 1, 17, 100, 101, 99, 100), (j, hour, 100, 100, 92, 93)])
+    d.c["ZZZ.IS"]["l"][j] = 92
+    out = []
+    now = opening + 9 * 3600
+    paper._process_window(s, paper._Memo(d), [], now, out, historical=True)
+    assert "ZZZ.IS" not in s["positions"]
+    assert ("AAA.IS" in s["positions"]) is sell_first
+    assert ("BBB.IS" in s["positions"]) is not sell_first
+    assert len(s["positions"]) == paper.SLOTS
+    trades = [msg for _, msg in out if "SİM SAT" in msg or "SİM AL" in msg]
+    assert "SİM SAT" in trades[0] and "SİM AL" in trades[1]
+
+
+def test_replay_uses_historical_fx_for_both_sides(setup):
+    store, _ = setup
+    d = Fake(start=datetime(2026, 4, 6, 3, tzinfo=TZ).timestamp())
+    d.series("BTCUSDT", [100, 100, 90, 90])
+    d.series("USDTTRY", [30.0, 40.0, 50.0, 60.0])
+    d.px["USDTRY=X"] = 90.0
+    t = d.c["BTCUSDT"]["t"]
+    s = paper.start(store, d, 100000, "uzun", "hepsi", now=t[0])
+    memo = paper._Memo(d)
+
+    def signal(*args):
+        return [{"market": "crypto", "symbol": "BTCUSDT", "kind": "kirilim", "stop": 95,
+                 "price": 100, "day": paper.pz.day_of(t[0])}]
+
+    paper._process_window(s, memo, [(t[1], "crypto", paper.pz.day_of(t[0]))], t[-1], [],
+                          scan_fn=signal, historical=True)
+    trade = s["trades"][0]
+    assert trade["entry_fx"] == 40 and trade["exit_fx"] == 50
+    assert trade["exit"] == 90 and trade["closed_ts"] == t[2]
+    entry_cost = trade["qty"] * 100 * 40 * (1 + paper.fee("crypto"))
+    exit_value = trade["qty"] * 90 * 50 * (1 - paper.fee("crypto"))
+    assert s["cash"] == pytest.approx(100000 - entry_cost + exit_value)
+
+
+def test_missing_historical_fx_keeps_sale_out_of_spendable_cash():
+    d = Fake()
+    d.px["USDTRY=X"] = 90.0
+    s = {"market": "hepsi", "cash": 100000, "positions": {}, "trades": [], "fx": 90.0}
+    cand = {"symbol": "ETHUSDT", "market": "crypto", "kind": "kisa", "stop": 95, "day": "2026-01-05"}
+    paper._buy(s, cand, 100, d.t0, [], fx=40.0)
+    cash = s["cash"]
+    paper._sell(s, "ETHUSDT", 95, "stop", d.t0 + DAY, [], fx=0.0)
+    assert s["cash"] == cash and not s["positions"] and not s["trades"]
+    assert len(s["pending_fx"]) == 1 and s["pending_fx"][0]["net_quote"] > 0

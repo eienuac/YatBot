@@ -792,6 +792,9 @@ async function loadSim() {
       <div class="stat"><div class="k">Nakit</div><div class="v">${num(s.cash, 0)}${u}</div></div>
       <div class="stat"><div class="k">Kapanan işlem</div><div class="v">${s.n_trades} <span class="small muted">(${s.wins} kazanan)</span></div></div>
     </div></div>`;
+  if (s.pending_fx_usdt) {
+    h += `<div class="banner warn small">Tarihsel kur bekleyen satış tutarı ${num(s.pending_fx_usdt)} USDT. Kur bulunana kadar bu tutar TL nakde eklenmez.</div>`;
+  }
   if (s.intraday_watch) {
     const watch = s.intraday_watch;
     h += `<div class="card"><h3>📡 Gün içi zirve kırılımı · BIST</h3>
@@ -1019,6 +1022,64 @@ async function runBacktest() {
 }
 function dedupe(pts) { const m = new Map(); pts.forEach((p) => m.set(p.time, p)); return [...m.values()]; }
 $("#bt-form").addEventListener("submit", (e) => { e.preventDefault(); busy($("button[type=submit]", e.target), runBacktest); });
+
+let portfolioChart = null;
+async function runPortfolio(form) {
+  const out = $("#portfolio-out");
+  if (portfolioChart) {
+    portfolioChart.chart.remove();
+    charts = charts.filter((item) => item !== portfolioChart);
+    portfolioChart = null;
+  }
+  const query = new URLSearchParams(new FormData(form));
+  out.innerHTML = '<div class="card loading">Piyasa verisi yükleniyor ve portföy oynatılıyor…</div>';
+  let r;
+  try {
+    r = await api(`/api/backtest/portfolio?${query}`);
+  } catch (e) {
+    out.innerHTML = `<div class="banner err">⚠️ ${esc(e.message)}</div>`;
+    return;
+  }
+  const money = (value) => `${num(value)}${esc(r.currency)}`;
+  const tradePrice = (price, fx) => num(price) + (fx == null ? "" : `<div class="muted small">Kur ${num(fx, 4)}</div>`);
+  const stats = [
+    ["Dönem sonu", money(r.equity)], ["Portföy getirisi", pct(r.return_pct, 2)],
+    ["Gün sonu en büyük düşüş", pct(r.max_drawdown_pct, 2)], ["İşlem maliyeti", money(r.fees)],
+  ];
+  const coverage = Object.entries(r.coverage).map(([market, x]) =>
+    `${market === "bist" ? "BIST" : "Kripto"} ${x.usable}/${x.requested} sembol · ${esc(x.first_scan)} → ${esc(x.last_scan)}`);
+  const gaps = [];
+  if (r.hourly_missing) gaps.push(`${r.hourly_missing} sembolde saatlik veri alınamadı.`);
+  if (r.fx_skipped_buys) gaps.push(`${r.fx_skipped_buys} alış tarihsel kur eksikliği nedeniyle atlandı.`);
+  if (r.pending_fx) gaps.push(`${r.pending_fx} satış tarihsel kur bekliyor.`);
+  out.innerHTML = `<div class="card">
+    <h3>Portföy sonucu · ${esc(r.from)} – ${esc(r.to)}</h3>
+    <div class="grid4">${stats.map(([key, value]) => `<div class="stat"><div class="k">${key}</div><div class="v">${value}</div></div>`).join("")}</div>
+    <p class="muted small">Başlangıç ${money(r.start_cash)} · kapanan ${r.n_trades} (${r.wins} kazanan) · açık ${r.n_open} · bekleyen emir ${r.n_orders}</p>
+    <div id="portfolio-chart" class="chart"></div>
+    <p class="muted small">${coverage.join(" / ")}</p>
+    ${gaps.map((gap) => `<div class="banner warn small">⚠️ ${esc(gap)}</div>`).join("")}
+    <p class="muted small">Bugünkü tarama evreni kullanılır. Gün içi kırılımlar saatlik kapanışla oynatılır. Açık pozisyonlar dönem sonunda değerlenir. Kayma ve vergi dahil değildir.</p>
+    ${r.trades.length ? `<details><summary>Kapanan işlemler (${r.trades.length})</summary>
+    <div class="table-wrap"><table><thead><tr><th>Sembol</th><th>Tür</th><th>Giriş</th><th>Çıkış</th><th class="r">Alış</th>
+    <th class="r">Satış</th><th class="r">Net kâr / zarar</th><th>Neden</th></tr></thead><tbody>
+    ${r.trades.map((t) => `<tr><td>${esc(t.symbol)}</td><td>${esc(simTradeLabel(t))}</td><td>${esc(t.opened)}</td><td>${esc(t.closed)}</td>
+      <td class="r">${tradePrice(t.entry, t.entry_fx)}</td><td class="r">${tradePrice(t.exit, t.exit_fx)}</td>
+      <td class="r">${money(t.pnl)}</td><td>${esc(t.reason)}</td></tr>`).join("")}
+    </tbody></table></div></details>` : '<p class="empty">Dönemde kapanan işlem yok.</p>'}</div>`;
+  if (!window.LightweightCharts) return;
+  const el = $("#portfolio-chart");
+  const chart = LightweightCharts.createChart(el, chartOpts(el));
+  portfolioChart = { chart, el };
+  charts.push(portfolioChart);
+  chart.addLineSeries({ color: css("--up"), lineWidth: 2 }).setData(r.curve);
+  chart.timeScale().fitContent();
+}
+$("#portfolio-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const form = e.currentTarget;
+  busy($("button[type=submit]", form), () => runPortfolio(form));
+});
 
 /* ---------------- başlangıç ---------------- */
 function route() {

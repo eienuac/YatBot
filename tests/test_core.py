@@ -263,6 +263,25 @@ def test_resolve_bist_during_binance_outage(monkeypatch):
     assert src.resolve("BTC") == ("crypto", "BTCUSDT")
 
 
+def test_binance_hourly_history_pages_without_overlap(monkeypatch):
+    from data import MarketData
+    src = MarketData()
+    calls = []
+
+    def load(path, params):
+        assert path.endswith("/klines")
+        calls.append(params)
+        count = params["limit"]
+        end = params.get("endTime", 1800 * 3600000) // 3600000
+        return [[i * 3600000, "1", "2", "1", "2", "10"] for i in range(end - count + 1, end + 1)]
+
+    monkeypatch.setattr(src, "_binance", load)
+    bars = src.candles("crypto", "BTCUSDT", "1h", 1600)
+    assert len(bars["t"]) == 1600 and len(set(bars["t"])) == 1600
+    assert bars["t"] == sorted(bars["t"])
+    assert [(p["limit"], "endTime" in p) for p in calls] == [(1000, False), (600, True)]
+
+
 def test_is_crypto_excludes_tokenized_stocks_gold_and_stables():
     from scanner import is_crypto
     for b in ("BTC", "ETH", "BNB", "ARB", "SHIB", "QNT", "NEAR"):

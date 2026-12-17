@@ -86,28 +86,29 @@ def crypto_universe(data, n=CRYPTO_TOP_N):
     return out[:n]
 
 
-def bist_batch(symbols):
+def bist_batch(symbols, lookback=LOOKBACK):
     """BIST günlük mumları: {sembol: mum verisi}. Önce Yahoo grafik servisine doğrudan (paralel),
     eksik kalanlar için yfinance toplu indirme."""
     from data import yahoo_chart
     tickers = [s if s.endswith(".IS") else s + ".IS" for s in symbols]
+    period = "2y" if lookback <= LOOKBACK else "5y"
     out = {}
 
     def one(t):
         try:
-            return t, yahoo_chart(t, "1d", "2y")
+            return t, yahoo_chart(t, "1d", period)
         except Exception:
             return t, None
     with ThreadPoolExecutor(max_workers=8) as ex:
         for t, c in ex.map(one, tickers):
             if c and c["c"]:
-                c = {k: v[-LOOKBACK:] for k, v in c.items()}
+                c = {k: v[-lookback:] for k, v in c.items()}
                 out[t] = c if t.startswith("XU") else adjust_splits(c)
     missing = [t for t in tickers if t not in out]
     if missing:
         try:
             import yfinance as yf
-            df = yf.download(missing, period="2y", interval="1d", group_by="ticker",
+            df = yf.download(missing, period=period, interval="1d", group_by="ticker",
                              progress=False, threads=True, auto_adjust=True)
             for t in missing:
                 try:
@@ -116,7 +117,7 @@ def bist_batch(symbols):
                     continue
                 if sub.empty:
                     continue
-                sub = sub.tail(LOOKBACK)
+                sub = sub.tail(lookback)
                 c = {"t": [ts.timestamp() for ts in sub.index], "o": sub["Open"].tolist(),
                      "h": sub["High"].tolist(), "l": sub["Low"].tolist(),
                      "c": sub["Close"].tolist(), "v": sub["Volume"].tolist()}

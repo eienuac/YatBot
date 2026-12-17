@@ -202,6 +202,17 @@
 
   <!-- ================= BACKTEST ================= -->
   <section class="tab hidden" id="tab-backtest">
+    <div class="card">
+      <h3>Portföy backtesti</h3>
+      <form class="row" id="portfolio-form">
+        <label>Piyasa <select name="market"><option value="bist">BIST</option><option value="kripto">Kripto</option><option value="hepsi">BIST + Kripto</option></select></label>
+        <label>Mod <select name="mode"><option value="uzun">Uzun/orta vade</option><option value="kisa">Kısa vade</option></select></label>
+        <label>Son gün <input type="number" name="days" min="15" max="180" value="90" required></label>
+        <label>Başlangıç bakiyesi <input type="number" name="cash" min="1000" max="100000000" value="100000" required></label>
+        <button class="primary" type="submit">Portföyü test et</button>
+      </form>
+    </div>
+    <div id="portfolio-out" aria-live="polite"></div>
     <form class="card row" id="bt-form">
       <input class="grow" id="bt-q" placeholder="Sembol: GEDIK" required aria-label="Sembol">
       <input class="grow" id="bt-conds" placeholder="Koşullar (boş = stratejiler): rsi<30 fiyat>ma200" aria-label="Koşullar">
