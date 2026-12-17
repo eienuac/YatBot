@@ -37,11 +37,12 @@
       <button class="primary" id="scan-btn">Tara</button>
       <span class="muted small" id="scan-info">77 BIST hissesi + en hacimli 40 coin + takip listen taranır (10-30 sn).</span>
     </div>
+    <div id="scan-status" aria-live="polite"></div>
     <div id="scan-market"></div>
     <div id="scan-summary" class="grid4"></div>
     <div class="grid2">
       <div class="card"><h3>📉 Geri çekilme · alıma uygun</h3><div id="list-uygun" class="small"></div></div>
-      <div class="card"><h3>🚀 Kırılım · yükselen trendde zirve + hacim</h3><div id="list-kirilim" class="small"></div></div>
+      <div class="card"><h3>🚀 Günlük hacimli kırılım</h3><div id="list-kirilim" class="small"></div></div>
     </div>
     <div class="card">
       <div class="row" style="justify-content:space-between">
@@ -61,7 +62,7 @@
         <table id="scan-table">
           <thead><tr>
             <th data-k="symbol">Sembol</th><th data-k="regime">Grafik</th><th data-k="verdict">Geri çekilme</th>
-            <th data-k="breakout">Kırılım</th><th data-k="price" class="r">Fiyat</th><th data-k="stop_pct" class="r">Stop</th>
+            <th data-k="breakout">Günlük kırılım</th><th data-k="price" class="r">Fiyat</th><th data-k="stop_pct" class="r">Stop</th>
             <th data-k="target_pct" class="r">İlk direnç</th><th data-k="rr" class="r">R/R</th><th data-k="mom" class="r" title="Momentum skoru: 8 koşuldan kaçı tutuyor">Momentum</th><th data-k="rs">Endekse göre</th><th>Eksik şart</th>
           </tr></thead>
           <tbody><tr><td colspan="11" class="empty">Taramak için “Tara”ya bas.</td></tr></tbody>
@@ -154,7 +155,7 @@
       <input class="grow" name="stop" placeholder="Stop (boş = otomatik)" inputmode="decimal" aria-label="Stop">
       <select name="kind" aria-label="Hangi sinyalle alındı" title="Pozisyon hangi stratejinin test edilen stop/süre kuralıyla takip edilsin">
         <option value="geri">📉 Geri çekilme (2.5 ATR iz stop)</option>
-        <option value="kirilim">🚀 Kırılım (2 ATR stop, 2.5 ATR iz)</option>
+        <option value="kirilim">🚀 Günlük hacimli kırılım (2 ATR stop, 2.5 ATR iz)</option>
         <option value="kisa">⚡ Kısa vade (1.5 ATR, en fazla 10 gün)</option>
       </select>
       <label class="check"><input type="checkbox" name="partial"> 1.5R'de yarısını sat bildirimi</label>
@@ -218,7 +219,7 @@
       <button class="primary" type="submit">Yeni simülasyon başlat</button>
       <span class="muted small" id="sim-count"></span>
     </form>
-    <div class="banner warn small">Sanal bakiyeyle otomatik al-sat: gerçek emir gönderilmez. Bot (baslat.bat) açık kaldığı sürece her gün mumlar kapanınca tarar, sinyal verenleri alır, stoplarda satar. Her işlem Telegram'a da bildirilir.</div>
+    <div class="banner warn small">Sanal bakiyeyle otomatik al-sat. BIST uzun modunda zirve seans içinde izlenir. Kriptoda günlük kırılım için kapanış ve hacim teyidi aranır.</div>
     <div id="sim-out"></div>
   </section>
 </main>

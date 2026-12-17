@@ -135,13 +135,20 @@ class MarketData:
         t = text.strip().upper()
         if t.endswith(".IS"):
             return "bist", t
-        syms = self.crypto_symbols()
-        if t in syms and t.endswith(QUOTES):
-            return "crypto", t
-        if t + "USDT" in syms:
-            return "crypto", t + "USDT"
+        crypto_error = None
+        try:
+            syms = self.crypto_symbols()
+        except (requests.RequestException, ConnectionError, TimeoutError) as exc:
+            crypto_error = exc
+        else:
+            if t in syms and t.endswith(QUOTES):
+                return "crypto", t
+            if t + "USDT" in syms:
+                return "crypto", t + "USDT"
         if self._yahoo_candles(t + ".IS", "1d")["c"]:
             return "bist", t + ".IS"
+        if crypto_error is not None:
+            raise LookupError(f"'{text}' BIST'te bulunamadı; Binance'e erişilemedi.") from crypto_error
         raise LookupError(f"'{text}' bulunamadı. Kripto için BTC, BIST için THYAO gibi yaz.")
 
     def price(self, market, symbol) -> float:

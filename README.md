@@ -47,7 +47,7 @@ Kapatmak için `.env`'e `OTOMATIK_GUNCELLE=0` yaz.
 
 | Sayfa | İçerik |
 |---|---|
-| 🔎 Fırsatlar | Tarama; geri çekilme ve kırılım listeleri, piyasa filtresi, sıralanabilir/aranabilir tablo |
+| 🔎 Fırsatlar | Geri çekilme ve günlük hacimli kırılım. Son tarama, kullanılan son kapanış, eksik veri ve BIST piyasa filtresi görünür. 30 dakika sonra sonuç eski olarak işaretlenir; **Tara** ile yenilenir. |
 | 🔍 Analiz | Etkileşimli grafik (mumlar, MA20/50/200, Bollinger, destek/direnç, stop, hacim, RSI, MACD), şartlar, seviyeler |
 | 📂 Pozisyonlar | Pozisyon ekle/kapat, kâr/zarar, güncel stop, kısmi kâr durumu |
 | 🔔 Alarmlar | Alarm kur/sil (fiyat, değişim, RSI, kesişim, kombine), takip listesi |
@@ -157,7 +157,7 @@ mumu · hacimli yeşil mum.
 üstündeyse (sert tek yönlü piyasa) sinyal "🟡 piyasa bekle" olur.
 **Bilgi:** göreceli güç (son 3 ayda hisse BIST 100'den / coin BTC'den iyi mi), grafik türü.
 
-### 🚀 Kırılım (`/kirilim`): yeni yükselişin başlangıcını yakalamak
+### 🚀 Günlük hacimli kırılım (`/kirilim`)
 Grafik yükselen trendde · kapanış son 55 günün en yüksek fiyatının üstünde · hacim 20 günlük
 ortalamanın ≥1.5 katı. Başlangıç stopu = kapanış − 2 ATR. Sadece yükselen trendde kullanılır;
 testte yatay/karışık grafiklerde zarar ettirdi.
@@ -167,7 +167,7 @@ Bütün sinyal kararları (tarama, /alim, /kirilim, /kisa, web analizi) son **ka
 backtest ve simülasyonla aynı. BIST'te gün 18:30'dan sonra kapanmış sayılır (18:00 + ~15 dk veri gecikmesi),
 kriptoda günlük mum 03:00'te kapanır. Grafik ve güncel fiyat canlıdır; raporda "🕒 Karar 30.11 kapanışına göre" yazar.
 
-**Kırılım gün içinde (simülasyon, BIST uzun mod):** her kapanışta yükselen trenddeki ve 55 günlük zirvesine %10'dan
+**Gün içi zirve kırılımı (simülasyon, BIST uzun mod):** her kapanışta yükselen trenddeki ve 55 günlük zirvesine %10'dan
 yakın hisseler izlemeye alınır; ertesi gün fiyat zirveyi geçtiği an (veri ~15 dk gecikmeli) o fiyattan alınır, stop giriş − 2 ATR.
 Test (2024-02→2026-06): işlem başı +%1.53, ertesi açılışı beklemek +%0.99. Bot kapalıyken kaçan kırılımlar saatlik
 grafikten gerçekleştiği saatle alınır. BIST'te alımlar tam lot; maliyet BIST %0.05 (Midas komisyonsuz, kayma payı),

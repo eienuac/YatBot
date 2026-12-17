@@ -4,12 +4,14 @@ import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import news
 import strategy
 from data import adjust_splits, closed_only, display, fmt, unit
 
 log = logging.getLogger(__name__)
+TZ = ZoneInfo("Europe/Istanbul")
 
 # Hacimli BIST hisseleri (Kasım 2026'da Yahoo'da doğrulandı). İstediğin gibi ekle/çıkar.
 BIST_UNIVERSE = """
@@ -134,39 +136,67 @@ def _crypto_one(data, sym):
 
 # ---------------- tarama ----------------
 def scan(data, scope="hepsi", extra=()):
-    """[(market, sembol, Setup, Breakout)], alınamayan sayısı ve piyasa filtresi durumu döner.
-    extra: takip listesi (market, sembol)."""
+    """Sinyaller, eksik sembol sayısı, BIST filtresi ve veri kapsamı döner."""
     markets = SCOPES[scope]
     results, failed, market_state = [], 0, None
+    closed_days, issues = {}, []
+    now = time.time()
+
+    def record_day(market, candles):
+        day = datetime.fromtimestamp(candles["t"][-1], TZ).date().isoformat()
+        closed_days[market] = max(day, closed_days.get(market, day))
+        return day
+
     if "bist" in markets:
         syms = sorted(set(s + ".IS" for s in BIST_UNIVERSE) | {s for m, s in extra if m == "bist"})
-        got = bist_batch(syms + ["XU100.IS"])
-        bench = got.pop("XU100.IS", None)  # göreceli güç ve piyasa filtresi için BIST 100
-        bench = closed_only("bist", bench) if bench else None
-        failed += len(syms) - len(got)
-        for s, c in got.items():
-            c = closed_only("bist", c)   # karar son kapanmış güne göre (backtest/simülasyon ile aynı)
+        got = bist_batch(sorted(set(syms) | {"XU100.IS"}))
+        bench = got.get("XU100.IS")
+        bench = closed_only("bist", bench, now) if bench else None
+        market_by_day = {}
+        failed += sum(s not in got for s in syms)
+        for s in syms:
+            if s not in got:
+                continue
+            c = closed_only("bist", got[s], now)
+            if not c["c"]:
+                failed += 1
+                continue
+            day = record_day("bist", c)
             st = strategy.evaluate(c, bench, market_filter=True)
             st.short = strategy.evaluate_short(c, bench)
             if st.market is not None:
-                market_state = st.market
+                market_by_day[day] = st.market
             results.append(("bist", s, st, strategy.evaluate_breakout(c, bench)))
+        market_state = market_by_day.get(closed_days.get("bist"), strategy.MKT_DATA_MISSING)
+        if not results:
+            issues.append("BIST sembolleri için kapanmış mum verisi alınamadı.")
     if "crypto" in markets:
-        syms = sorted(set(crypto_universe(data)) | {s for m, s in extra if m == "crypto"})
+        syms = {s for m, s in extra if m == "crypto"}
+        try:
+            universe = crypto_universe(data)
+        except Exception as exc:
+            log.warning("Binance hacim listesi alınamadı: %s", exc)
+            universe = []
+        if not universe:
+            issues.append("Binance hacim listesi alınamadı; kripto taraması takip listesiyle sınırlı.")
+        syms.update(universe)
         with ThreadPoolExecutor(max_workers=8) as ex:
-            got = dict(ex.map(lambda x: _crypto_one(data, x), syms))
-        btc = got.get("BTCUSDT") or _crypto_one(data, "BTCUSDT")[1]
-        btc = closed_only("crypto", btc) if btc else None
+            got = dict(ex.map(lambda x: _crypto_one(data, x), sorted(syms)))
+        btc = (got.get("BTCUSDT") or _crypto_one(data, "BTCUSDT")[1]) if syms else None
+        btc = closed_only("crypto", btc, now) if btc else None
+        if syms - {"BTCUSDT"} and not (btc and btc["c"]):
+            issues.append("BTC karşılaştırma verisi alınamadı; kriptoda göreceli güç eksik.")
         for s, c in got.items():
-            if c is None or not c["c"]:
+            c = closed_only("crypto", c, now) if c else None
+            if not c or not c["c"]:
                 failed += 1
-            else:
-                c = closed_only("crypto", c)   # Binance'in son mumu açık gün: karar dünkü kapanışa göre
-                b = btc if s != "BTCUSDT" else None
-                st = strategy.evaluate(c, b)
-                st.short = strategy.evaluate_short(c, b)
-                results.append(("crypto", s, st, strategy.evaluate_breakout(c, b)))
-    return results, failed, market_state
+                continue
+            record_day("crypto", c)
+            b = btc if s != "BTCUSDT" else None
+            st = strategy.evaluate(c, b)
+            st.short = strategy.evaluate_short(c, b)
+            results.append(("crypto", s, st, strategy.evaluate_breakout(c, b)))
+    return results, failed, market_state, {"closed_days": closed_days, "issues": issues}
 
 
 ORDER = {"uygun": 0, "piyasa": 1, "teyit": 2, "izle": 3, "yok": 4, "veri": 5}
@@ -235,7 +265,7 @@ def _bo_line(market, sym, b, new):
     return "• " + " · ".join(parts) + (" 🆕" if new else "")
 
 
-def format_scan(results, failed, scope, previous=(), market_state=None, newsmap=None):
+def format_scan(results, failed, scope, previous=(), market_state=None, newsmap=None, coverage=None):
     """Telegram mesajı. previous: önceki taramada sinyal veren anahtarlar (🆕 işareti için)."""
     by = {k: [] for k in ORDER}
     for m, s, st, bo in results:
@@ -250,10 +280,16 @@ def format_scan(results, failed, scope, previous=(), market_state=None, newsmap=
     regs = {}
     for r in results:
         regs[r[2].regime] = regs.get(r[2].regime, 0) + 1
-    out = [f"🔎 Fırsat taraması · {datetime.now().strftime('%d.%m %H:%M')}",
+    out = [f"🔎 Fırsat taraması · {datetime.now(TZ).strftime('%d.%m %H:%M')}",
            f"Taranan: {n_bist} BIST + {n_cr} kripto" + (f" ({failed} veri alınamadı)" if failed else ""),
            "Grafik türleri: " + " · ".join(f"{strategy.REGIMES[k][0].split(' ')[0]} {regs.get(k, 0)}"
                                           for k in strategy.REGIMES)]
+    if coverage:
+        days = coverage["closed_days"]
+        if days:
+            out.append("Son kullanılan kapanış · " + " · ".join(
+                f"{'BIST' if m == 'bist' else 'Kripto'} {day}" for m, day in days.items()))
+        out.extend(f"⚠️ {issue}" for issue in coverage["issues"])
     if market_state is not None:
         ok, detail = market_state
         out.append(f"{'✅' if ok else '⚠️'} Piyasa filtresi (BIST): {detail}")
@@ -263,7 +299,7 @@ def format_scan(results, failed, scope, previous=(), market_state=None, newsmap=
     out += ["", f"📉 GERİ ÇEKİLME · alıma uygun ({len(by['uygun'])})"]
     newsmap = newsmap or {}
     out += [_line(m, s, st, "G:" + s not in previous) + _news_tag(newsmap, s) for m, s, st in by["uygun"]] or ["Şu an yok."]
-    out += ["", f"🚀 KIRILIM · yükselen trendde 55 günlük zirve + hacim ({len(bos)})"]
+    out += ["", f"🚀 GÜNLÜK HACİMLİ KIRILIM · kapanışta 55 günlük zirve + hacim ({len(bos)})"]
     out += [_bo_line(m, s, b, "K:" + s not in previous) + _news_tag(newsmap, s) for m, s, b in bos] or ["Şu an yok."]
     out += ["", f"⚡ KISA VADE · 20 günlük zirve + hacim, birkaç gün - 2 hafta ({len(shorts)})"]
     out += [_bo_line(m, s, b, "S:" + s not in previous) + _news_tag(newsmap, s) for m, s, b in shorts[:12]] or ["Şu an yok."]
@@ -316,11 +352,11 @@ def news_for_signals(store, results):
 def run_scan(store, data, scope="hepsi"):
     """Taramayı yapar, sonucu biçimlendirir, 'uygun' listesini sonraki karşılaştırma için kaydeder."""
     t0 = time.time()
-    results, failed, market_state = scan(data, scope, extra=store.watchlist())
+    results, failed, market_state, coverage = scan(data, scope, extra=store.watchlist())
     key = f"last_scan_{scope}"
     previous = set(json.loads(store.get(key, "[]")))
     newsmap = news_for_signals(store, results)
-    text = format_scan(results, failed, scope, previous, market_state, newsmap)
+    text = format_scan(results, failed, scope, previous, market_state, newsmap, coverage)
     now = [f"G:{s}" for _, s, st, bo in results if st.verdict == "uygun"]
     now += [f"K:{s}" for _, s, st, bo in results if bo.ok]
     now += [f"S:{s}" for _, s, st, bo in results if st.short is not None and st.short.ok]

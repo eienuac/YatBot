@@ -162,6 +162,35 @@ def test_market_filter():
             assert b.verdict == "piyasa"
 
 
+def test_missing_bist_filter_blocks_ready_pullback():
+    c = make_candles(wavy_uptrend(500))
+    baseline = strategy.Prepared(c)
+    filtered = strategy.Prepared(c, market_filter=True)
+    ready = [i for i in range(250, 500) if strategy.setup_at(baseline, i).verdict in ("uygun", "teyit")]
+    assert ready
+    for i in ready:
+        st = strategy.setup_at(filtered, i)
+        assert st.verdict == "piyasa" and st.market == strategy.MKT_DATA_MISSING
+
+
+def test_bist_scan_survives_missing_benchmark_and_binance(monkeypatch):
+    import scanner
+
+    def offline(_data):
+        raise ConnectionError("Binance offline")
+
+    c = make_candles(wavy_uptrend(500))
+    monkeypatch.setattr(scanner, "BIST_UNIVERSE", ["THYAO"])
+    monkeypatch.setattr(scanner, "bist_batch", lambda _symbols: {"THYAO.IS": c})
+    monkeypatch.setattr(scanner, "crypto_universe", offline)
+    rows, failed, market, coverage = scanner.scan(None)
+    assert failed == 0 and [row[1] for row in rows] == ["THYAO.IS"]
+    assert market == strategy.MKT_DATA_MISSING and coverage["closed_days"]["bist"]
+    report = scanner.format_scan(rows, failed, "hepsi", market_state=market, coverage=coverage)
+    assert "Binance hacim listesi alınamadı" in report
+    assert "piyasa filtresi hesaplanamadı" in report
+
+
 def test_breakout():
     base = [100.0 + 0.3 * i + 3 * math.sin(i / 4) for i in range(300)]
     c = make_candles(base)

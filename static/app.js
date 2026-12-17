@@ -56,7 +56,7 @@ $$("nav button").forEach((b) => b.addEventListener("click", () => { showTab(b.da
 /* ---------------- etiketler ---------------- */
 const VERDICT = {
   uygun: ["ok", "✅ Uygun"], piyasa: ["warn", "🟡 Piyasa bekle"], teyit: ["warn", "🟡 Teyit bekliyor"],
-  izle: ["info", "🟠 1 şart eksik"], yok: ["", "❌ Uygun değil"], veri: ["", "❔ Veri yok"],
+  izle: ["info", "🟠 1 şart eksik"], yok: ["", "❌ Uygun değil"], veri: ["", "❔ Veri yetersiz"],
 };
 const verdictPill = (v) => `<span class="pill ${VERDICT[v][0]}">${VERDICT[v][1]}</span>`;
 const regimePill = (r) => {
@@ -66,21 +66,60 @@ const regimePill = (r) => {
 
 /* ================================================================ FIRSATLAR */
 let SCAN = null;
+let scanError = "";
+let scanAgeTimer;
 let sortKey = null, sortDir = 1;
 const ORDER = { uygun: 0, piyasa: 1, teyit: 2, izle: 3, yok: 4, veri: 5 };
 const RORDER = { yukselen: 0, karisik: 1, yatay: 2, dusen: 3 };
 
+function renderScanStatus() {
+  clearTimeout(scanAgeTimer);
+  const warnings = [];
+  if (scanError) warnings.push(scanError);
+  if (SCAN) {
+    const untilStale = SCAN.stale_after * 1000 - Date.now();
+    if (untilStale <= 0) warnings.push("Eski tarama · sonuçlar 30 dakikadan önce alındı. Yenilemek için Tara’ya bas.");
+    else scanAgeTimer = setTimeout(renderScanStatus, untilStale);
+    if (SCAN.failed) warnings.push(`${SCAN.failed} sembolün kapanmış mum verisi alınamadı.`);
+    const insufficient = SCAN.rows.filter((row) => row.verdict === "veri").length;
+    if (insufficient) warnings.push(`${insufficient} sembolün geçmişi geri çekilme analizi için yetersiz.`);
+    warnings.push(...SCAN.issues);
+  }
+  $("#scan-status").innerHTML = warnings.map((msg) => `<div class="banner warn small">⚠️ ${esc(msg)}</div>`).join("");
+}
+
 async function runScan(refresh) {
-  const scope = $("#scan-scope").value;
-  $("#scan-info").textContent = "Taranıyor… (10-30 sn)";
-  await busy($("#scan-btn"), async () => {
-    SCAN = await api(`/api/scan?scope=${scope}&refresh=${refresh ? 1 : 0}`);
-    $("#scan-info").textContent = `Son tarama: ${SCAN.time} · ${SCAN.rows.length} sembol · ${SCAN.seconds} sn` +
-      (SCAN.failed ? ` · ${SCAN.failed} veri alınamadı` : "");
-    renderScan();
-  });
+  const select = $("#scan-scope");
+  const scope = select.value;
+  const scopeName = select.selectedOptions[0].text;
+  const info = $("#scan-info");
+  const previousInfo = info.textContent;
+  info.textContent = "Taranıyor… (10-30 sn)";
+  select.disabled = true;
+  try {
+    await busy($("#scan-btn"), async () => {
+      try {
+        SCAN = await api(`/api/scan?scope=${scope}&refresh=${refresh ? 1 : 0}`);
+      } catch (e) {
+        scanError = SCAN ? `Tarama başarısız. Önceki sonuç gösteriliyor. ${e.message}` : `Tarama başarısız. ${e.message}`;
+        info.textContent = previousInfo;
+        renderScanStatus();
+        return;
+      }
+      scanError = "";
+      const days = Object.entries(SCAN.closed_days).map(([market, day]) => `${market === "bist" ? "BIST" : "Kripto"} ${day}`);
+      info.textContent = `${scopeName} · Son tarama ${SCAN.time} · ${SCAN.rows.length} sembol` +
+        (SCAN.cached ? " · kayıtlı sonuç" : ` · ${SCAN.seconds} sn`) +
+        (days.length ? ` · Son kullanılan kapanış ${days.join(" / ")}` : "");
+      renderScanStatus();
+      renderScan();
+    });
+  } finally {
+    select.disabled = false;
+  }
 }
 $("#scan-btn").addEventListener("click", () => runScan(true));
+$("#scan-scope").addEventListener("change", () => runScan(false));
 $("#scan-search").addEventListener("input", renderScanTable);
 $("#scan-filter").addEventListener("change", renderScanTable);
 $$("#scan-table th[data-k]").forEach((th) => th.addEventListener("click", () => {
@@ -111,7 +150,7 @@ function renderScan() {
   const cnt = (f) => rows.filter(f).length;
   const reg = (k) => cnt((r) => r.regime.key === k);
   $("#scan-summary").innerHTML = [
-    ["Geri çekilme uygun", cnt((r) => r.verdict === "uygun")], ["Kırılım", cnt((r) => r.breakout)],
+    ["Geri çekilme uygun", cnt((r) => r.verdict === "uygun")], ["Günlük kırılım", cnt((r) => r.breakout)],
     ["Piyasa / teyit bekleyen", cnt((r) => r.verdict === "piyasa" || r.verdict === "teyit")],
     ["1 şart eksik", cnt((r) => r.verdict === "izle")],
     ["📈 Yükselen trend", reg("yukselen")], ["📉 Düşen trend", reg("dusen")],
@@ -672,12 +711,12 @@ function renderSetup(d) {
 
 function renderBreakout(d) {
   const b = d.breakout;
-  let h = `<div class="row" style="justify-content:space-between"><h3>🚀 Kırılım (/kirilim)</h3>
+  let h = `<div class="row" style="justify-content:space-between"><h3>🚀 Günlük hacimli kırılım (/kirilim)</h3>
     <span class="pill ${b.ok ? "ok" : ""}">${b.ok ? "✅ Sinyal var" : "❌ Sinyal yok"}</span></div>`;
   h += b.checks.length ? checkList(b.checks) : `<p class="empty">Yeterli veri yok.</p>`;
   (b.warn || []).forEach((x) => { h += `<div class="banner warn small" style="margin-top:6px">${esc(x)}</div>`; });
   if (b.ok) h += `<div class="banner ok small">📐 Başlangıç stopu <b>${num(b.stop)}${esc(d.unit)}</b> (${pct((b.stop / d.price - 1) * 100)}) · çıkış: iz süren stop</div>`;
-  h += `<p class="muted small">Kırılım sadece yükselen trendde test edildi (4 yılda kazanma ~%43); yatay/karışık grafiklerde zarar ettirdi.</p>`;
+  if (d.market === "bist") h += `<p class="muted small">Gün içi zirve kırılımını BIST uzun modunda Simülasyon sekmesinden izle.</p>`;
   $("#an-breakout").innerHTML = h;
 }
 
@@ -709,6 +748,15 @@ function renderMomentum(d) {
 setInterval(() => {
   if (!document.hidden && !$("#tab-sim").classList.contains("hidden")) loadSim();
 }, 60000);
+
+function simTradeLabel(trade) {
+  if (trade.kind === "kirilim") {
+    if (trade.trigger === "intraday") return "Gün içi zirve kırılımı";
+    if (trade.trigger === "daily") return "Günlük hacimli kırılım";
+    return "Kırılım";
+  }
+  return { geri: "Geri çekilme", kisa: "Kısa vade" }[trade.kind] || trade.kind;
+}
 
 let SIM_OPEN = null;   // açık (genişletilmiş) simülasyon kartı
 async function loadSim() {
@@ -744,16 +792,24 @@ async function loadSim() {
       <div class="stat"><div class="k">Nakit</div><div class="v">${num(s.cash, 0)}${u}</div></div>
       <div class="stat"><div class="k">Kapanan işlem</div><div class="v">${s.n_trades} <span class="small muted">(${s.wins} kazanan)</span></div></div>
     </div></div>`;
+  if (s.intraday_watch) {
+    const watch = s.intraday_watch;
+    h += `<div class="card"><h3>📡 Gün içi zirve kırılımı · BIST</h3>
+      <p class="muted small">Uzun mod, kapanışta 55 günlük zirveye yakın adayları seçer. Seans içinde zirve aşılırsa hacim teyidi beklemeden sanal alım yapabilir.</p>
+      ${watch.length ? `<div class="table-wrap"><table><thead><tr><th>Sembol</th><th>Referans kapanış</th><th class="r">İzlenen zirve</th></tr></thead>
+        <tbody>${watch.map((w) => `<tr><td>${esc(w.symbol)}</td><td>${esc(w.after)}</td><td class="r">${num(w.level)}₺</td></tr>`).join("")}</tbody></table></div>`
+        : '<p class="empty">İzleme listesi boş.</p>'}</div>`;
+  }
   h += `<div class="card"><h3>📂 Açık pozisyonlar (${s.positions.length}/${s.slots})</h3><div class="table-wrap"><table><thead><tr><th>Sembol</th><th>Tür</th>
     <th class="r" title="Bu pozisyona ayrılan bakiye (komisyon dahil)">Tutar</th><th class="r">Giriş</th><th class="r">Fiyat</th><th class="r">K/Z</th><th class="r">Stop</th><th class="r" title="Sabit kâr hedefi yok: iz süren stop fiyatla yükselir. Bu fiyatın üstünde kapanırsa stop girişe çekilir ve işlem artık zararla kapanamaz.">Kâr kilidi</th><th class="r">Gün</th></tr></thead><tbody>
-    ${s.positions.map((p) => `<tr><td><b>${esc(p.symbol)}</b>${p.opened ? `<div class="muted small">${p.late ? '<span title="Bot kapalıyken gerçekleşti; bot açılınca bot açıkmış gibi geriye dönük işlendi">⏪</span> ' : ""}alış ${esc(p.opened)}</div>` : ""}</td><td>${esc(p.kind)}</td><td class="r"><b>${num(p.cost, 0)}${u}</b></td><td class="r">${num(p.entry)}</td><td class="r">${num(p.last)}</td>
+    ${s.positions.map((p) => `<tr><td><b>${esc(p.symbol)}</b>${p.opened ? `<div class="muted small">${p.late ? '<span title="Bot kapalıyken gerçekleşti; bot açılınca bot açıkmış gibi geriye dönük işlendi">⏪</span> ' : ""}alış ${esc(p.opened)}</div>` : ""}</td><td>${esc(simTradeLabel(p))}</td><td class="r"><b>${num(p.cost, 0)}${u}</b></td><td class="r">${num(p.entry)}</td><td class="r">${num(p.last)}</td>
       <td class="r">${pct(p.ret_pct)}</td><td class="r">${num(p.stop)}</td>
       <td class="r">${!p.exit ? "-" : p.exit.locked != null ? `<span class="pill ok" title="Stop girişin üstünde: kâr güvende">🔒 ${pct(p.exit.locked)}</span>` : p.exit.lock ? `${num(p.exit.lock)}<div class="muted small">${p.exit.lock_hit ? '✅ fiyat üstünde · kapanışta kilitlenir' : pct(p.exit.lock_pct)}</div>` : "-"}</td>
       <td class="r">${p.days}${p.exit ? `<div class="muted small">en fazla ${p.exit.max_days}</div>` : ""}</td></tr>`).join("") || `<tr><td colspan="9" class="empty">Açık pozisyon yok.</td></tr>`}
     </tbody></table></div>${(s.orders || []).length ? `<div class="banner info small" style="margin-top:8px">⏳ Bekleyen alım emri (borsa kapalıydı, sonraki işlem günü açılışında alınacak; açılış stopun altındaysa alınmaz): ${s.orders.map((o) => `<b>${esc(o.symbol)}</b> ${esc(o.kind)} · sinyal ${esc(o.day)}${o.price ? ` kapanışı ${num(o.price)}` : ""} · stop ${num(o.stop)}`).join(" · ")}</div>` : ""}<p class="muted small">Sabit kâr hedefi yok: stop fiyatla birlikte yükselir (iz süren stop) ve fiyat stopa inince satılır. <b>Kâr kilidi</b> fiyatının üstünde kapanırsa stop girişe çekilir, işlem artık zararla kapanamaz; 🔒 kilitlenen kârı gösterir.</p><p class="muted small">Son tarama: ${esc(Object.entries(s.last_scan).map(([k, v]) => k + " " + v).join(" · ") || "ilk tarama birkaç dakika içinde")}</p></div>`;
   h += `<div class="card"><h3>📜 Kapanan işlemler</h3><div class="table-wrap"><table><thead><tr><th>Sembol</th><th>Açılış</th><th>Kapanış</th>
     <th class="r">Giriş</th><th class="r">Çıkış</th><th class="r">Sonuç</th><th>Neden</th></tr></thead><tbody>
-    ${s.trades.map((t) => `<tr><td><b>${esc(t.symbol)}</b></td><td>${t.late_open ? '<span title="Bot kapalıyken gerçekleşti; bot açılınca bot açıkmış gibi geriye dönük işlendi">⏪</span> ' : ""}${esc(t.opened)}</td><td>${t.late ? '<span title="Bot kapalıyken gerçekleşti; bot açılınca bot açıkmış gibi geriye dönük işlendi">⏪</span> ' : ""}${esc(t.closed)}</td><td class="r">${num(t.entry)}</td>
+    ${s.trades.map((t) => `<tr><td><b>${esc(t.symbol)}</b><div class="muted small">${esc(simTradeLabel(t))}</div></td><td>${t.late_open ? '<span title="Bot kapalıyken gerçekleşti; bot açılınca bot açıkmış gibi geriye dönük işlendi">⏪</span> ' : ""}${esc(t.opened)}</td><td>${t.late ? '<span title="Bot kapalıyken gerçekleşti; bot açılınca bot açıkmış gibi geriye dönük işlendi">⏪</span> ' : ""}${esc(t.closed)}</td><td class="r">${num(t.entry)}</td>
       <td class="r">${num(t.exit)}</td><td class="r">${pct(t.ret * 100)} <span class="muted small">(${num(t.pnl, 0)}${u})</span></td><td>${esc(t.reason)}</td></tr>`).join("") || `<tr><td colspan="7" class="empty">Henüz yok.</td></tr>`}
     </tbody></table></div></div>`;
   out.innerHTML = h;
@@ -932,7 +988,7 @@ async function runBacktest() {
   const bh = d.buy_hold[d.buy_hold.length - 1].value - 100;
   let h = `<div class="card"><h2>${esc(d.symbol)} · ${esc(d.from)} – ${esc(d.to)}</h2>
     <p class="muted small">Giriş sinyalden sonraki gün açılışta (kapanıştan sonra görülür) · çıkış iz süren stop · en fazla 60 gün · %0,2 komisyon dahil · al-ve-tut ${pct(bh)}</p>
-    <div class="legend" style="margin:8px 0"><span><i style="background:var(--ma50)"></i>Geri çekilme</span><span><i style="background:var(--up)"></i>Kırılım</span><span><i style="background:var(--warn)"></i>Kısa vade</span><span><i style="background:var(--muted)"></i>Al-ve-tut</span></div>
+    <div class="legend" style="margin:8px 0"><span><i style="background:var(--ma50)"></i>Geri çekilme</span><span><i style="background:var(--up)"></i>Günlük hacimli kırılım</span><span><i style="background:var(--warn)"></i>Kısa vade</span><span><i style="background:var(--muted)"></i>Al-ve-tut</span></div>
     <div id="chart-bt" class="chart"></div><p class="muted small">100 birimin seyri (işlemler art arda yapılsaydı) · logaritmik ölçek.</p></div><div class="grid2">`;
   for (const s of d.strategies) {
     const t = s.stats;

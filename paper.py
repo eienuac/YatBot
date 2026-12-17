@@ -190,8 +190,8 @@ def _sell(s, sym, price, reason, when, out, now=None):
     proceeds = p["qty"] * price * f * (1 - fee(p["market"]))
     s["cash"] += proceeds
     pnl = proceeds - p["cost"]
-    t = {"symbol": display(sym), "market": p["market"], "kind": p["kind"], "entry": p["entry"], "exit": price,
-         "qty": p["qty"], "pnl": pnl, "ret": pnl / p["cost"], "opened": p["opened_str"],
+    t = {"symbol": display(sym), "market": p["market"], "kind": p["kind"], "trigger": p.get("trigger"),
+         "entry": p["entry"], "exit": price, "qty": p["qty"], "pnl": pnl, "ret": pnl / p["cost"], "opened": p["opened_str"],
          "closed": _ts(when), "closed_ts": when, "days": p["days"], "reason": reason, "late": late,
          "late_open": p.get("late", False)}
     s["trades"].append(t)
@@ -224,11 +224,15 @@ def _buy(s, cand, price, when, out, now=None):
         budget = qty * price
     cost = qty * price * f * (1 + fee(market))
     s["cash"] -= cost
-    s["positions"][sym] = {"market": market, "kind": kind, "entry": price, "qty": qty, "cost": cost,
+    trigger = cand.get("trigger", "daily") if kind == "kirilim" else None
+    s["positions"][sym] = {"market": market, "kind": kind, "trigger": trigger,
+                           "entry": price, "qty": qty, "cost": cost,
                            "stop": stop, "stop0": stop, "hi": price, "last": price, "days": 0,
                            "last_day": cand["day"], "opened": when, "opened_str": _ts(when), "late": late}
     u = currency(s)
-    name = {"kirilim": "🚀 kırılım", "geri": "📉 geri çekilme", "kisa": "⚡ kısa vade"}[kind]
+    name = {"geri": "📉 geri çekilme", "kisa": "⚡ kısa vade"}.get(kind)
+    if kind == "kirilim":
+        name = "🚀 gün içi zirve kırılımı" if trigger == "intraday" else "🚀 günlük hacimli kırılım"
     lot = f"{qty:,.0f} lot · " if market == "bist" else ""
     how = f" · {cand['how']}" if cand.get("how") else ""
     out.append((when, f"{'⏪ ' + _ts(when) + ' · ' if late else ''}🧪 SİM AL · {display(sym)} {fmt(price)} · {name}{how}\n"
@@ -608,7 +612,8 @@ def _in_session(ts):
 
 
 def _watch_buy(s, w, price, when, out, now, how):
-    cand = {"market": "bist", "symbol": w["symbol"], "kind": "kirilim", "day": w["after"], "how": how,
+    cand = {"market": "bist", "symbol": w["symbol"], "kind": "kirilim", "trigger": "intraday",
+            "day": w["after"], "how": how,
             "stop": price - strategy.BO_STOP_ATR * w["atr"]}
     _buy(s, cand, float(price), when, out, now)
 
@@ -647,7 +652,7 @@ def _fill_watch(s, memo, data, upto, now, out, hourly=True):
                     if h["c"][k] * sc > w["level"]:
                         if len(s["positions"]) < SLOTS and end >= s.get("resume_at", 0):
                             _watch_buy(s, w, h["c"][k] * sc, end, out, now,
-                                       f"gün içi zirve kırılımı ({fmt(w['level'])} geçildi)")
+                                       f"izlenen zirve {fmt(w['level'])} geçildi")
                         done = True
                         break
                 if not done and upto >= day_close + OPEN_DELAY:
@@ -658,7 +663,7 @@ def _fill_watch(s, memo, data, upto, now, out, hourly=True):
             except Exception:
                 price = None
             if price and price > w["level"]:
-                _watch_buy(s, w, price, now, out, now, f"gün içi zirve kırılımı ({fmt(w['level'])} geçildi)")
+                _watch_buy(s, w, price, now, out, now, f"izlenen zirve {fmt(w['level'])} geçildi")
                 done = True
         if not done:
             keep.append(w)

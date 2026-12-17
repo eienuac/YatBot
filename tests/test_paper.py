@@ -400,6 +400,7 @@ def test_intraday_breakout_replayed_from_hourly(setup):
     msgs = paper.tick(store, d, now=d.c["AAA.IS"]["t"][-1] + 2 * DAY, scan_fn=lambda *a: [])
     p = paper.load(store)["positions"]["AAA.IS"]
     assert p["entry"] == 102.0 and p["opened_str"].endswith("14:00") and p["late"]
+    assert p["trigger"] == "intraday"
     assert abs(p["stop0"] - (102.0 - 2 * 2.0)) < 1e-9 and p["qty"] == int(p["qty"])     # tam lot
     assert any("gün içi zirve kırılımı" in m for m in msgs) and not paper.load(store)["watch"]
 

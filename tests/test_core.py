@@ -210,7 +210,7 @@ def test_alim_tara_backtest_commands(store):
     with pytest.raises(UserError):
         cmd_tara(store, d, [])                    # takip listesi boş
     out = cmd_backtest(store, d, ["BTC"])
-    assert "strateji backtest" in out and "Geri çekilme" in out and "Kırılım" in out
+    assert "strateji backtest" in out and "Geri çekilme" in out and "Günlük hacimli kırılım" in out
     assert "koşul backtest" in cmd_backtest(store, d, ["BTC", "rsi<40"])
     with pytest.raises(UserError):
         cmd_backtest(store, d, ["BTC", "rsi<30@4h"])
@@ -243,6 +243,24 @@ def test_closed_only_drops_open_candle():
     cr = {"t": [utc0 - 86400, utc0], "o": [1, 2], "h": [1, 2], "l": [1, 2], "c": [1, 2], "v": [1, 2]}
     assert len(closed_only("crypto", cr, now=utc0 + 3600)["c"]) == 1         # Binance son mumu açık gün
     assert len(closed_only("crypto", cr, now=utc0 + 86400 + 1)["c"]) == 2
+
+
+def test_resolve_bist_during_binance_outage(monkeypatch):
+    from requests import ConnectionError
+    from data import MarketData
+
+    def offline():
+        raise ConnectionError("Binance offline")
+
+    src = MarketData()
+    monkeypatch.setattr(src, "crypto_symbols", offline)
+    monkeypatch.setattr(src, "_yahoo_candles",
+                        lambda symbol, interval: {"c": [300] if symbol == "THYAO.IS" else []})
+    assert src.resolve("THYAO") == ("bist", "THYAO.IS")
+    with pytest.raises(LookupError, match="Binance"):
+        src.resolve("BTC")
+    monkeypatch.setattr(src, "crypto_symbols", lambda: {"BTCUSDT"})
+    assert src.resolve("BTC") == ("crypto", "BTCUSDT")
 
 
 def test_is_crypto_excludes_tokenized_stocks_gold_and_stables():

@@ -26,6 +26,7 @@ RS_DAYS = 63                 # göreceli güç: son ~3 ay
 # ---- piyasa filtresi (sadece BIST, endeks = BIST 100) ----
 # 4 yıllık testte bu iki durumda geri çekilme sinyalleri tutarlı şekilde kötü sonuç verdi.
 MKT_MAX_MOM = 0.144          # BIST 100 son 3 ayda en fazla %14.4 yükselmiş olmalı
+MKT_DATA_MISSING = (None, "BIST 100 verisi eksik; piyasa filtresi hesaplanamadı.")
 MKT_MAX_ADX = 29.1           # BIST 100 ADX(14) en fazla 29.1 (aşırı tek yönlü piyasa değil)
 
 # ---- kırılım stratejisi (sadece yükselen trendde) ----
@@ -64,7 +65,7 @@ class Prepared:
             days = [_day(t) for t in bench["t"]]
             b_adx = adx_series(bench["h"], bench["l"], bench["c"])[0] if bench.get("h") else None
             self.bench = (days, bench["c"], {d: k for k, d in enumerate(days)}, b_adx)
-        self.market_filter = market_filter and self.bench is not None
+        self.market_filter = market_filter
         h, l, cl, v = c["h"], c["l"], c["c"], c["v"]
         self.adx, self.pdi, self.mdi = adx_series(h, l, cl)
         self.hh = prev_max_series(h, BO_LOOKBACK)
@@ -130,7 +131,7 @@ class Setup:
     target: float | None = None
     rr: float | None = None
     regime: str | None = None
-    market: tuple | None = None   # (uygun mu, açıklama) - piyasa filtresi
+    market: tuple | None = None   # (True: uygun, False: bekle, None: veri eksik; açıklama)
     short: object = None          # kısa vade sinyali (Breakout), taramada doldurulur
     warn: list = field(default_factory=list)   # bilgi uyarıları (karara etki etmez)
     mom: object = None            # Momentum skoru (bilgi; sıralama ve uyarı için)
@@ -251,8 +252,8 @@ def setup_at(P: Prepared, i: int) -> Setup:
         verdict = "izle"
     else:
         verdict = "yok"
-    market = market_at(P, i) if P.market_filter else None
-    if verdict in ("uygun", "teyit") and market is not None and not market[0]:
+    market = (market_at(P, i) or MKT_DATA_MISSING) if P.market_filter else None
+    if verdict in ("uygun", "teyit") and market is not None and market[0] is not True:
         verdict = "piyasa"
     return Setup(verdict, price, checks, sup, res, stop, target, rr, regime_at(P, i), market,
                  warn=warnings_at(P, i), mom=momentum_at(P, i))
@@ -506,8 +507,10 @@ def format_setup(name, u, st: Setup, live_price=None, mom_warn=True) -> str:
         return "\n".join(out)
     if st.market is not None:
         ok, detail = st.market
-        out.append(f"{'✅' if ok else '❌'} Piyasa filtresi: {detail}")
-        if not ok:
+        out.append(f"{'✅' if ok else '⚠️'} Piyasa filtresi: {detail}")
+        if ok is None:
+            out.append("   BIST geri çekilme sinyalleri veri gelene kadar bekletiliyor.")
+        elif not ok:
             out.append("   Piyasa bu kadar sert tek yönlü hareket ederken geri çekilme sinyalleri 4 yıllık testte "
                        "sık başarısız oldu; beklemek daha iyi.")
     req = [x for x in st.checks if x.required]

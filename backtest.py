@@ -136,7 +136,7 @@ def strategy_report(name, c, bench=None, market_filter=False) -> str:
     sec, n1 = _section("📉 Geri çekilme (/alim" + (" + piyasa filtresi)" if market_filter else ")"), pull,
                        compare=compare)
     out += sec + [""]
-    sec, n2 = _section("🚀 Kırılım (/kirilim, sadece yükselen trend)", simulate(c, "iz", bench, kind="kirilim"))
+    sec, n2 = _section("🚀 Günlük hacimli kırılım (/kirilim, sadece yükselen trend)", simulate(c, "iz", bench, kind="kirilim"))
     out += sec + [""]
     sec, n3 = _section(f"⚡ Kısa vade (/kisa: 20g zirve + hacim, {strategy.SHORT_TRAIL_ATR:g} ATR stop, "
                        f"en fazla {strategy.SHORT_MAX_HOLD} gün)", simulate(c, "iz", bench, kind="kisa"))

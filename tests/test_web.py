@@ -78,11 +78,22 @@ def test_scan(client, monkeypatch):
     import strategy
     st = strategy.Setup("uygun", 100.0, stop=95.0, target=115.0, rr=3.0, regime="yukselen")
     bo = strategy.Breakout(True, 100.0, 92.0, [], "yukselen")
-    monkeypatch.setattr(web.scanner, "scan", lambda data, scope, extra=(): ([("bist", "AAA.IS", st, bo)], 0, (False, "sert düşüş")))
+    coverage = {"closed_days": {"bist": "2026-12-16"}, "issues": ["Veri kaynağına erişilemedi."]}
+    calls = []
+    def fake_scan(data, scope, extra=()):
+        calls.append(scope)
+        return [("bist", "AAA.IS", st, bo)], 1, strategy.MKT_DATA_MISSING, coverage
+    monkeypatch.setattr(web.scanner, "scan", fake_scan)
     r = client.get("/api/scan?scope=bist").json()
     row = r["rows"][0]
     assert row["symbol"] == "AAA" and row["breakout"] and round(row["stop_pct"], 1) == -5.0
-    assert r["market"]["ok"] is False
+    assert r["market"]["ok"] is None and "hesaplanamadı" in r["market"]["detail"]
+    assert r["failed"] == 1 and r["closed_days"] == coverage["closed_days"] and r["issues"] == coverage["issues"]
+    assert not r["cached"] and r["stale_after"] - r["scanned_at"] == 1800
+    cached = client.get("/api/scan?scope=bist").json()
+    assert cached["cached"] and cached["scanned_at"] == r["scanned_at"]
+    assert not client.get("/api/scan?scope=bist&refresh=1").json()["cached"]
+    assert calls == ["bist", "bist"]
     assert client.get("/api/scan?scope=foo").status_code == 400
 
 
@@ -134,6 +145,13 @@ def test_sim_positions_show_cost(client):
     paper.save(web.store, s)
     p = client.get("/api/sim").json()["sims"][0]["positions"][0]
     assert p["cost"] > 0
+    assert p["trigger"] is None
+    assert client.get("/api/sim").json()["sims"][0]["intraday_watch"] == []
+    s["watch"] = [{"symbol": "THYAO.IS", "level": 105.0, "after": "2026-12-16"}]
+    paper.save(web.store, s)
+    assert client.get("/api/sim").json()["sims"][0]["intraday_watch"] == [
+        {"symbol": "THYAO", "level": 105.0, "after": "2026-12-16"}
+    ]
 
 
 def test_analyze_has_short(client):

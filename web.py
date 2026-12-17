@@ -46,6 +46,7 @@ store = Store(str(HERE / "fiyatbot.db"))
 data = MarketData()
 _scan_lock = threading.Lock()
 SCAN_CACHE: dict = {}
+SCAN_STALE_SECONDS = 30 * 60
 
 
 # ---------------------------------------------------------------- şifre
@@ -191,12 +192,15 @@ app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 # ---------------------------------------------------------------- fırsat taraması
 def _scan_row(m, s, st, bo):
     rs = next((x for x in st.checks if x.info), None)
+    missing = [x.name for x in st.checks if x.required and not x.ok]
+    if st.market is not None and st.market[0] is None:
+        missing.append("BIST 100 filtresi hesaplanamadı")
     return {
         "symbol": display(s), "market": m, "unit": unit(m, s), "price": st.price,
         "verdict": st.verdict, "verdict_label": strategy.LABELS[st.verdict], "regime": _regime(st.regime),
         "stop_pct": _pct(st.stop, st.price), "target_pct": _pct(st.target, st.price), "rr": st.rr,
         "rs": None if rs is None else rs.ok,
-        "missing": [x.name for x in st.checks if x.required and not x.ok] if st.verdict != "veri" else [],
+        "missing": missing,
         "breakout": bo.ok, "bo_stop_pct": _pct(bo.stop, bo.price) if bo.ok else None,
         "short": bool(st.short and st.short.ok),
         "short_stop_pct": _pct(st.short.stop, st.short.price) if st.short and st.short.ok else None,
@@ -208,14 +212,17 @@ def _scan_row(m, s, st, bo):
 def api_scan(scope: str = "hepsi", refresh: bool = False):
     if scope not in scanner.SCOPES:
         raise HTTPException(400, "Kapsam: hepsi, bist veya kripto")
-    cached = SCAN_CACHE.get(scope)
-    if cached and not refresh:
-        return cached
     with _scan_lock:  # aynı anda tek tarama
-        t0 = time.time()
-        results, failed, market_state = scanner.scan(data, scope, extra=store.watchlist())
-        out = {"time": datetime.now(TZ).strftime("%d.%m.%Y %H:%M"), "seconds": round(time.time() - t0, 1),
-               "failed": failed, "rows": [_scan_row(*r) for r in results],
+        cached = SCAN_CACHE.get(scope)
+        if cached is not None and not refresh:
+            return {**cached, "cached": True}
+        started = time.monotonic()
+        results, failed, market_state, coverage = scanner.scan(data, scope, extra=store.watchlist())
+        now = time.time()
+        out = {"time": datetime.fromtimestamp(now, TZ).strftime("%d.%m.%Y %H:%M"),
+               "scanned_at": now, "stale_after": now + SCAN_STALE_SECONDS,
+               "seconds": round(time.monotonic() - started, 1), "cached": False,
+               "failed": failed, "rows": [_scan_row(*r) for r in results], **coverage,
                "market": None if market_state is None else {"ok": market_state[0], "detail": market_state[1]}}
         SCAN_CACHE[scope] = out
         return out
@@ -416,7 +423,7 @@ def api_backtest(q: str, conds: str = ""):
     out = {"symbol": name, "unit": unit(market, symbol), "from": _day(cd["t"][start]), "to": _day(cd["t"][-1]),
            "buy_hold": bh, "strategies": []}
     for kind, label, mf in (("geri", "📉 Geri çekilme" + (" + piyasa filtresi" if market == "bist" else ""),
-                             market == "bist"), ("kirilim", "🚀 Kırılım", False), ("kisa", "⚡ Kısa vade", False)):
+                             market == "bist"), ("kirilim", "🚀 Günlük hacimli kırılım", False), ("kisa", "⚡ Kısa vade", False)):
         tr = backtest.simulate(cd, "iz", bench, kind=kind, market_filter=mf)
         s = backtest._summary(tr)
         out["strategies"].append({
@@ -442,14 +449,19 @@ def _sim_json(s):
             bench["BIST 100" if m == "bist" else "BTC"] = (float(data.price(m, paper.BENCH[m])) / b0 - 1) * 100
         except Exception:
             pass
+    intraday_watch = None
+    if s["mode"] == "uzun" and "bist" in paper.MARKETS[s["market"]]:
+        intraday_watch = [{"symbol": display(w["symbol"]), "after": w["after"], "level": w["level"]}
+                          for w in s.get("watch", [])]
     tr = s["trades"]
     return {"id": s["id"], "active": s["active"], "mode": paper.MODES[s["mode"]]["label"], "market": s["market"],
             "started": s["started_str"], "currency": paper.currency(s), "start_cash": s["start_cash"],
             "equity": eq, "cash": s["cash"], "ret_pct": (eq / s["start_cash"] - 1) * 100, "bench": bench,
-            "last_scan": s["last_scan"], "slots": paper.SLOTS,
+            "last_scan": s["last_scan"], "slots": paper.SLOTS, "intraday_watch": intraday_watch,
             "updated": datetime.fromtimestamp(s["last_tick"], TZ).strftime("%d.%m %H:%M") if s.get("last_tick") else None,
             "positions": [{"symbol": display(k), "entry": p["entry"], "last": p["last"], "stop": p["stop"], "cost": p["cost"],
-                           "days": p["days"], "kind": p["kind"], "opened": p.get("opened_str"), "late": p.get("late", False),
+                           "days": p["days"], "kind": p["kind"], "trigger": p.get("trigger"),
+                           "opened": p.get("opened_str"), "late": p.get("late", False),
                            "exit": paper.exit_plan(s, k, p, data),
                            "ret_pct": (p["qty"] * p["last"] * paper._factor(s, p["market"]) * (1 - paper.fee(p["market"])) / p["cost"] - 1) * 100}
                           for k, p in s["positions"].items()],

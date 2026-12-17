@@ -27,7 +27,7 @@ HELP = """📋 KOMUTLAR
 
 🔍 Tek hisse analizi (grafikli)
 /alim THYAO — geri çekilme kurulumu: 5 şart + teyit + piyasa filtresi + grafik türü
-/kirilim THYAO — kırılım: yükselen trendde 55 günlük zirve + hacim
+/kirilim THYAO — günlük hacimli kırılım: kapanışta 55 günlük zirve + hacim
 /kisa THYAO — kısa vade: 20 günlük zirve + hacim, birkaç gün - 2 hafta
 /check THYAO — tüm göstergeler, destek/direnç, grafik türü
 /backtest THYAO — iki stratejinin son ~4 yıllık sonucu
@@ -273,7 +273,7 @@ BENCH = {"bist": "XU100.IS", "crypto": "BTCUSDT"}
 def bench_for(data, market, symbol, n=analysis.LOOKBACK):
     """Göreceli güç için karşılaştırma endeksi: BIST -> BIST 100, kripto -> BTC (sadece kapanmış günler)."""
     b = BENCH[market]
-    if b == symbol:
+    if market == "crypto" and b == symbol:
         return None
     try:
         return closed_only(market, data.candles(market, b, "1d", n))
